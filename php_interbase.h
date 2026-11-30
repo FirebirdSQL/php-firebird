@@ -27,6 +27,8 @@
 #ifndef PHP_INTERBASE_H
 #define PHP_INTERBASE_H
 
+#include "php.h"
+
 extern zend_module_entry ibase_module_entry;
 #define phpext_interbase_ptr &ibase_module_entry
 

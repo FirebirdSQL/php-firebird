@@ -1,5 +1,8 @@
 php-firebird-build/
 .vscode
+.clangd
+.clang-tidy
+/.cache/
 .deps
 .libs
 .php-version

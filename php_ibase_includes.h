@@ -26,6 +26,7 @@
 #ifndef PHP_IBASE_INCLUDES_H
 #define PHP_IBASE_INCLUDES_H
 
+#include "php.h"
 #include <ibase.h>
 
 #ifndef SQLDA_CURRENT_VERSION
