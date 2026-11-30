@@ -1,9 +1,11 @@
 @echo off
 
-set "phps="php-7.4.13 vc15" "php-8.0.30 vs16" "php-8.1.34 vs16" "php-8.2.35 vs16" "php-8.3.36 vs16" "php-8.4.27 vs17" "php-8.5.12 vs17" "php-8.6.0 vs18""
+@REM Builds every PFB_BUILDS entry (php-fb-config.bat) as TS and NTS, x64 and x86.
+call %~dp0php-fb-config.dist.bat
+if exist %~dp0php-fb-config.bat call %~dp0php-fb-config.bat
 
 setlocal enabledelayedexpansion
-for %%p in (%phps%) do (
+for %%p in (%PFB_BUILDS%) do (
     for /f "tokens=1,2" %%a in (%%p) do (
         set php_vers=%%a
         set cpp_vers=%%b

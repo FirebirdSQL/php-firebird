@@ -62,6 +62,14 @@ if not exist "%php_root%.git\" (
     call phpsdk-%pfb_cpp_vers%-%pfb_arch%.bat -t %~dp0php-fb-sdk-init.bat || goto :error
 )
 
+@REM Make sure the existing checkout is the requested version before spending time on a build
+set src_php_vers=
+for /f "tokens=3" %%i in ('findstr /b /c:"#define PHP_VERSION " %php_root%main\php_version.h') do set src_php_vers=%%~i
+if not "php-%src_php_vers%" == "%pfb_php_tag%" (
+    call :log "Source version mismatch: expected '%pfb_php_tag%', but %php_root% has 'php-%src_php_vers%'" "To switch it run:" "  git -C %php_root% fetch --depth 1 origin tag %pfb_php_tag%" "  git -C %php_root% checkout %pfb_php_tag%"
+    goto :error
+)
+
 if "%pfb_arch%" == "x86" (
     set build_root=%php_root%
     set php_interbase=%php_interbase%-x86
