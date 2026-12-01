@@ -29,9 +29,9 @@ extern "C" {
  * whatever headers we build against. They are the fallback for when the runtime fbclient
  * is older than those headers and has no OO API at all -- fb_get_master_interface() is
  * missing from fbclient 2.5, so master_ptr arrives NULL and must not be dereferenced.
- * Sub-second precision is lost, which is correct: the legacy API has no field for it.
+ * isc_encode_sql_time() ignores sub-second precision, so fractions (1/10000 s) are added by hand.
  */
-static ISC_TIME fbu_encode_time_legacy(unsigned hours, unsigned minutes, unsigned seconds)
+static ISC_TIME fbu_encode_time_legacy(unsigned hours, unsigned minutes, unsigned seconds, unsigned fractions)
 {
 	struct tm t = {};
 	t.tm_hour = (int)hours;
@@ -39,7 +39,7 @@ static ISC_TIME fbu_encode_time_legacy(unsigned hours, unsigned minutes, unsigne
 	t.tm_sec  = (int)seconds;
 	ISC_TIME result;
 	isc_encode_sql_time(&t, &result);
-	return result;
+	return result + fractions;
 }
 
 static ISC_DATE fbu_encode_date_legacy(unsigned year, unsigned month, unsigned day)
@@ -60,7 +60,7 @@ static void fbu_decode_time_legacy(ISC_TIME time, unsigned* hours, unsigned* min
 	*hours     = (unsigned)t.tm_hour;
 	*minutes   = (unsigned)t.tm_min;
 	*seconds   = (unsigned)t.tm_sec;
-	*fractions = 0;
+	*fractions = (unsigned)(time % 10000);
 }
 
 static void fbu_decode_date_legacy(ISC_DATE date, unsigned* year, unsigned* month, unsigned* day)
@@ -96,7 +96,7 @@ extern "C" void fbu_dispose_status(void *status_ptr)
 
 extern "C" ISC_TIME fbu_encode_time(void *master_ptr, unsigned hours, unsigned minutes, unsigned seconds, unsigned fractions)
 {
-	if (!master_ptr) return fbu_encode_time_legacy(hours, minutes, seconds);
+	if (!master_ptr) return fbu_encode_time_legacy(hours, minutes, seconds, fractions);
 	Firebird::IMaster* master = (Firebird::IMaster*)master_ptr;
 	Firebird::IUtil* util = master->getUtilInterface();
 	return util->encodeTime(hours, minutes, seconds, fractions);
@@ -132,7 +132,7 @@ extern "C" void fbu_decode_date(void *master_ptr, ISC_DATE date, unsigned* year,
 
 extern "C" ISC_TIME fbu_encode_time(void *master_ptr, unsigned hours, unsigned minutes, unsigned seconds, unsigned fractions)
 {
-	return fbu_encode_time_legacy(hours, minutes, seconds);
+	return fbu_encode_time_legacy(hours, minutes, seconds, fractions);
 }
 
 extern "C" ISC_DATE fbu_encode_date(void *master_ptr, unsigned year, unsigned month, unsigned day)
