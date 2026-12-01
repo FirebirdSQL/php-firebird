@@ -118,6 +118,7 @@ static void _php_ibase_free_query(ibase_query *ib_query) /* {{{ */
 	if(ib_query->ht_aliases)zend_array_destroy(ib_query->ht_aliases);
 	if(ib_query->ht_ind)zend_array_destroy(ib_query->ht_ind);
 	if(ib_query->date_template)OBJ_RELEASE(ib_query->date_template);
+	zval_ptr_dtor(&ib_query->utc_zone);
 	if(ib_query->sql_types)efree(ib_query->sql_types);
 	if(ib_query->sql_lens)efree(ib_query->sql_lens);
 
@@ -278,7 +279,7 @@ static int _php_ibase_bind(ibase_query *ib_query, zval *b_vars) /* {{{ */
 	struct tm t;
 	const char *tformat = NULL;
 	int64_t long_min, long_max;
-	zval dateo;
+	zval dateo, *tz;
 	php_date_obj *obj;
 
 	assert(ib_query->in_fields_count > 0);
@@ -707,16 +708,29 @@ parse_datetime:
 			goto cast_to_string;
 		}
 
+		/*
+		 * Zone-less columns parse in UTC, not PHP's default zone: UTC has no DST, so a
+		 * time skipped when clocks go forward (03:30 in Riga on the last Sunday of March)
+		 * is stored as written instead of moved an hour on. A zone written in the string
+		 * still wins. Zoned columns keep PHP's default zone for strings without one.
+		 */
+		tz = NULL;
+		if (sqltype == SQL_TYPE_DATE || sqltype == SQL_TYPE_TIME || sqltype == SQL_TIMESTAMP) {
+			if (Z_ISUNDEF(ib_query->utc_zone)) {
+				fbu_init_timezone_object("UTC", &ib_query->utc_zone);
+			}
+			tz = &ib_query->utc_zone;
+		}
+
 		php_date_instantiate(php_date_get_date_ce(), &dateo);
 		obj = Z_PHPDATE_P(&dateo);
 
-		// php_printf("  tformat: %s\n", tformat);
 		/*
 		 * A string that does not match the configured format is handed to Firebird to parse,
 		 * as it was before the rewrite -- it accepts spellings of its own ('2025-11-06' for a
 		 * TIMESTAMP, a trailing time on a DATE) and reports what it cannot read itself.
 		 */
-		if (!php_date_initialize(obj, Z_STRVAL_P(b_var), Z_STRLEN_P(b_var), (char *)tformat, NULL, FBP_DATE_INIT_FORMAT)) {
+		if (!php_date_initialize(obj, Z_STRVAL_P(b_var), Z_STRLEN_P(b_var), (char *)tformat, tz, FBP_DATE_INIT_FORMAT)) {
 			zval_ptr_dtor(&dateo);
 			goto cast_to_string;
 		}
@@ -1378,8 +1392,8 @@ static void _php_ibase_date_set_timezone(php_date_obj *obj, const char *zone)
 }
 
 /*
- * A new DateTime in the given zone (NULL for PHP's default zone), cloned from one kept
- * per query. zone_key identifies the zone: a Firebird zone id, or IBASE_DATE_ZONE_*. Building one from scratch parses "now" every time, which made fetching
+ * A new DateTime in the given zone, cloned from one kept per query. zone_key identifies
+ * the zone: a Firebird zone id, or IBASE_DATE_ZONE_UTC. Building one from scratch parses "now" every time, which made fetching
  * dates several times slower. The clone still has to be set through the setters above.
  */
 static void _php_ibase_date_new(ibase_query *ib_query, int zone_key, const char *zone, zval *out)
@@ -1613,12 +1627,13 @@ _set_datetime:
 			}
 
 			/*
-			 * Zone-less types get PHP's default zone, as new DateTime() would, and TIME
-			 * keeps today's date, as new DateTime('12:00') would. Zoned types get the zone
-			 * stored with the value.
+			 * Zone-less types are read in UTC, whatever PHP's default zone is: UTC has no
+			 * DST, so the stored date and time come back unchanged, even a time skipped
+			 * when clocks go forward. TIME keeps today's date, as new DateTime('12:00')
+			 * would. Zoned types get the zone stored with the value.
 			 */
-			t_zone = NULL;
-			t_zone_key = IBASE_DATE_ZONE_DEFAULT;
+			t_zone = "UTC";
+			t_zone_key = IBASE_DATE_ZONE_UTC;
 #if FB_API_VER >= 40
 			if (sqltype == SQL_TIME_TZ) {
 				t_zone = t_zone_buff;

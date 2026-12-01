@@ -1,5 +1,5 @@
 --TEST--
-IBASE_UNIXTIME gives the same moment as IBASE_PHPDATE: default zone for zone-less types, the stored moment for TIMESTAMP WITH TIME ZONE, also in legacy mode
+IBASE_UNIXTIME gives the same moment as IBASE_PHPDATE: UTC for zone-less types, the stored moment for TIMESTAMP WITH TIME ZONE, also in legacy mode
 --SKIPIF--
 <?php
 include("skipif.inc");
@@ -38,13 +38,6 @@ ibase_connect($test_base);
         }
     }
 
-    echo "-- non-legacy, UTC\n";
-    date_default_timezone_set('UTC');
-    $q = ibase_query("SELECT D, TS FROM TTEST WHERE N < 3 ORDER BY N");
-    while ($row = ibase_fetch_row($q, IBASE_UNIXTIME)) {
-        echo implode("\n", $row), "\n";
-    }
-
     // Legacy reads zone-less values in the OS zone, which the test cannot rely on.
     // TIMESTAMP WITH TIME ZONE carries its moment and must not depend on it.
     echo "-- legacy, TIMESTAMP WITH TIME ZONE\n";
@@ -58,18 +51,13 @@ ibase_connect($test_base);
 ?>
 --EXPECT--
 -- non-legacy, Europe/Riga
-1736892000
-1736935200
-1751385600
-1752526800
-1752570000
-1761438600
-1761442200
--- non-legacy, UTC
 1736899200
 1736942400
+1751385600
 1752537600
 1752580800
+1761438600
+1761442200
 -- legacy, TIMESTAMP WITH TIME ZONE
 1751385600
 1761438600
