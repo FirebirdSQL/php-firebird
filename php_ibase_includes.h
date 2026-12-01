@@ -299,11 +299,11 @@ void _php_ibase_module_error(const char *, ...)
 		do {                                                                                \
 			if (!zv) {                                                                      \
 				lh = (ibase_db_link *)zend_fetch_resource2(                                 \
-					IBG(default_link), "InterBase link", le_link, le_plink);                \
+					IBG(default_link), LE_LINK, le_link, le_plink);                         \
 			} else {                                                                        \
 				_php_ibase_get_link_trans(INTERNAL_FUNCTION_PARAM_PASSTHRU, zv, &lh, &th);  \
 			}                                                                               \
-			if (SUCCESS != _php_ibase_def_trans(lh, &th)) { RETURN_FALSE; }                 \
+			if (lh == NULL || SUCCESS != _php_ibase_def_trans(lh, &th)) { RETURN_FALSE; }   \
 		} while (0)
 
 int _php_ibase_def_trans(ibase_db_link *ib_link, ibase_trans **trans);

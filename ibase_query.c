@@ -2036,7 +2036,7 @@ PHP_FUNCTION(ibase_prepare)
 		trans_res = Z_RES_P(trans_arg);
 	}
 
-	if (FAILURE == _php_ibase_def_trans(ib_link, &trans)) {
+	if (ib_link == NULL || FAILURE == _php_ibase_def_trans(ib_link, &trans)) {
 		RETURN_FALSE;
 	}
 

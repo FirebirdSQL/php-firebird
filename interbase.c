@@ -211,6 +211,7 @@ void _php_ibase_get_link_trans(INTERNAL_FUNCTION_PARAMETERS, /* {{{ */
 		if ((*trans)->link_cnt > 1) {
 			_php_ibase_module_error("Link id is ambiguous: transaction spans multiple connections."
 				);
+			*ib_link = NULL;
 			return;
 		}
 		*ib_link = (*trans)->db_link[0];
@@ -1115,7 +1116,6 @@ PHP_FUNCTION(ibase_trans)
 int _php_ibase_def_trans(ibase_db_link *ib_link, ibase_trans **trans) /* {{{ */
 {
 	if (ib_link == NULL) {
-		php_error_docref(NULL, E_WARNING, "Invalid database link");
 		return FAILURE;
 	}
 
