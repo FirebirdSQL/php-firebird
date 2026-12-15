@@ -473,7 +473,13 @@ static int _php_ibase_bind(ibase_query *ib_query, zval *b_vars) /* {{{ */
 						 * IUtil::getInt128()->fromString() instead
 						 */
 						if (!zend_isinf(Z_DVAL_P(b_var)) && !zend_isnan(Z_DVAL_P(b_var))) {
-							ZVAL_DOUBLE(b_var, _php_math_round(Z_DVAL_P(b_var), -var->sqlscale, PHP_ROUND_HALF_UP));
+							double d = _php_math_round(Z_DVAL_P(b_var), -var->sqlscale, PHP_ROUND_HALF_UP);
+							/*
+							 * Print exactly the column's decimals. Rounding alone is not enough:
+							 * 4901.01 has no exact binary form, and with serialize_precision=17
+							 * it would still go out as "4901.0100000000002" and overflow.
+							 */
+							ZVAL_STR(b_var, zend_strpprintf(0, "%.*F", -var->sqlscale, d));
 						}
 						goto cast_to_string;
 					default:
