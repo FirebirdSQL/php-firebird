@@ -639,7 +639,7 @@ static int _php_ibase_bind(ibase_query *ib_query, zval *b_vars) /* {{{ */
 						zend_long lval;
 						double dval;
 
-						if ((Z_STRLEN_P(b_var) == 0)) {
+						if (Z_STRLEN_P(b_var) == 0) {
 							buf->val.bval = FB_FALSE;
 							break;
 						}

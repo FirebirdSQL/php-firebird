@@ -638,7 +638,7 @@ int _php_ibase_attach_db(char **args, size_t *len, zend_long *largs, isc_db_hand
 		buf_len -= dpb_len;
 	}
 	if (largs[SYNC] && buf_len > 0) {
-		dpb_len = snprintf(dpb, buf_len, "%c\1%c", isc_dpb_force_write, largs[SYNC] == isc_spb_prp_wm_sync);
+		dpb_len = snprintf(dpb, buf_len, "%c\1%c", isc_dpb_force_write, (char)(largs[SYNC] == isc_spb_prp_wm_sync));
 		dpb += dpb_len;
 		buf_len -= dpb_len;
 	}
@@ -715,7 +715,9 @@ static void _php_ibase_connect(INTERNAL_FUNCTION_PARAMETERS, zend_long persisten
 	/* don't want usernames and passwords floating around */
 	PHP_MD5Init(&hash_context);
 	for (i = 0; i < sizeof(args)/sizeof(char*); ++i) {
-		PHP_MD5Update(&hash_context,args[i],len[i]);
+		if (len[i]) {
+			PHP_MD5Update(&hash_context,args[i],len[i]);
+		}
 	}
 	for (i = 0; i < sizeof(largs)/sizeof(zend_long); ++i) {
 		PHP_MD5Update(&hash_context,(char*)&largs[i],sizeof(zend_long));
