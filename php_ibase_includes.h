@@ -244,6 +244,10 @@ enum php_interbase_legacy_option {
 	 * Off: they return the query handle for every statement, the count is not read, and
 	 * ibase_query_affected_rows() asks for it on demand. */
 	PHP_IBASE_LEGACY_QUERY_RESULT = 2,
+	/* ibase_restore() takes the database first and the backup file second, the
+	 * reverse of ibase_backup() and of the documented order, which is the only
+	 * order that worked before. Off: the backup file first, as documented. */
+	PHP_IBASE_LEGACY_RESTORE_ARGS = 4,
 };
 
 /*

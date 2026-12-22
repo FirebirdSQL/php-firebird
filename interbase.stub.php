@@ -108,6 +108,12 @@ const IBASE_LEGACY_UNIXTIME = UNKNOWN;
  */
 const IBASE_LEGACY_QUERY_RESULT = UNKNOWN;
 
+/**
+ * @var int
+ * @cvalue PHP_IBASE_LEGACY_RESTORE_ARGS
+ */
+const IBASE_LEGACY_RESTORE_ARGS = UNKNOWN;
+
 /*
  * Optional notices, combined via the ibase.warnings ini setting; all off by default.
  * e.g. ini_set('ibase.warnings', IBASE_WARN_ALL)

@@ -402,14 +402,16 @@ query_loop:
 static void _php_ibase_backup_restore(INTERNAL_FUNCTION_PARAMETERS, char operation) /* {{{ */
 {
 	/**
-	 * It appears that the service API is a little bit confused about which flag
-	 * to use for the source and destination in the case of a restore operation.
-	 * When passing the backup file as isc_spb_dbname and the destination db as
-	 * bpk_file, things work well.
+	 * The service wants the database in isc_spb_dbname and the backup file in
+	 * isc_spb_bkp_file, for a backup and a restore alike. ibase_backup() takes the
+	 * database first and the backup file second. ibase_restore() is documented with
+	 * the backup file first, but used to send its first argument as the database,
+	 * so working code passes the database first: that stays the default, as
+	 * IBASE_LEGACY_RESTORE_ARGS in ibase.legacy_flags.
 	 */
 	zval *res;
-	char *db, *bk, buf[200];
-	size_t dblen, bklen, spb_len;
+	char *db, *bk, *src, *dst, buf[200];
+	size_t dblen, bklen, srclen, dstlen, spb_len;
 	zend_long opts = 0;
 	zend_bool verbose = 0;
 	ibase_service *svm;
@@ -417,8 +419,16 @@ static void _php_ibase_backup_restore(INTERNAL_FUNCTION_PARAMETERS, char operati
 	RESET_ERRMSG;
 
 	if (SUCCESS != zend_parse_parameters(ZEND_NUM_ARGS(), "rss|lb",
-			&res, &db, &dblen, &bk, &bklen, &opts, &verbose)) {
+			&res, &src, &srclen, &dst, &dstlen, &opts, &verbose)) {
 		RETURN_FALSE;
+	}
+
+	if (operation == isc_action_svc_restore && !(IBG(legacy_flags) & PHP_IBASE_LEGACY_RESTORE_ARGS)) {
+		bk = src; bklen = srclen;
+		db = dst; dblen = dstlen;
+	} else {
+		db = src; dblen = srclen;
+		bk = dst; bklen = dstlen;
 	}
 
 	svm = (ibase_service *)zend_fetch_resource_ex(res,
