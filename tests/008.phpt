@@ -3,7 +3,6 @@ InterBase: event handling
 --SKIPIF--
 <?php
 if (PHP_OS == "WINNT") echo "skip";
-echo "skip: Disabled in until event handling is fixed";
 include("skipif.inc");
 ?>
 --FILE--

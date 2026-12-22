@@ -138,6 +138,18 @@ typedef struct event {
 	void *thread_ctx;
 	struct event *event_next;
 	enum event_state { NEW, ACTIVE, DEAD } state;
+	unsigned short buffer_size;
+	/* The client library posts events on a thread of its own, which must not run PHP code.
+	 * It copies the counts to posted_buffer, sets posted and interrupts PHP's VM; the
+	 * callback then runs on PHP's thread (see _php_ibase_interrupt()). */
+	unsigned char *posted_buffer;
+#if PHP_VERSION_ID >= 80200
+	zend_atomic_bool posted;
+	zend_atomic_bool *vm_interrupt;
+#else
+	volatile zend_bool posted;
+	volatile zend_bool *vm_interrupt;
+#endif
 } ibase_event;
 
 typedef struct {
