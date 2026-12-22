@@ -79,11 +79,12 @@ void php_ibase_blobs_minit(INIT_FUNC_ARGS) /* {{{ */
 int _php_ibase_string_to_quad(char const *id, ISC_QUAD *qd) /* {{{ */
 {
 	/* shortcut for most common case */
+	/* sscanf() returns EOF for an empty string, which is not a BLOB ID either */
 	if (sizeof(ISC_QUAD) == sizeof(ISC_UINT64)) {
-		return sscanf(id, BLOB_ID_MASK, (ISC_UINT64 *) qd);
+		return sscanf(id, BLOB_ID_MASK, (ISC_UINT64 *) qd) == 1;
 	} else {
 		ISC_UINT64 res;
-		if (sscanf(id, BLOB_ID_MASK, &res)) {
+		if (sscanf(id, BLOB_ID_MASK, &res) == 1) {
 			qd->gds_quad_high = (ISC_LONG) (res >> 0x20);
 			qd->gds_quad_low = (ISC_LONG) (res & 0xFFFFFFFF);
 			return 1;
