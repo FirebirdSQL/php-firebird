@@ -25,7 +25,8 @@ ibase_query($db, 'CREATE SEQUENCE "phpt gen id"');
 ibase_commit($db);
 var_dump(ibase_gen_id('"phpt gen id"', 7, $db));
 
-var_dump(@ibase_gen_id(str_repeat('X', 300), 1, $db));
+var_dump(ibase_gen_id(str_repeat('X', 300), 1, $db));
+var_dump(ibase_gen_id(str_repeat('X', 600), 1, $db));
 
 ibase_query($db, "DROP SEQUENCE $name");
 ibase_query($db, 'DROP SEQUENCE "phpt gen id"');
@@ -33,9 +34,14 @@ ibase_commit($db);
 ibase_close($db);
 
 ?>
---EXPECT--
+--EXPECTF--
 int(1)
 int(5000000001)
 int(1)
 int(7)
+
+Warning: ibase_gen_id(): Dynamic SQL Error SQL error code = -104 token size exceeds limit %s
+bool(false)
+
+Warning: ibase_gen_id(): Invalid generator name in %s
 bool(false)

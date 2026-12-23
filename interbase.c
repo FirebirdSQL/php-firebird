@@ -1272,7 +1272,7 @@ PHP_FUNCTION(ibase_rollback_ret)
 PHP_FUNCTION(ibase_gen_id)
 {
 	zval *link = NULL;
-	char query[sizeof("SELECT GEN_ID(,) FROM rdb$database") + (METADATALENGTH) + 2 + MAX_LENGTH_OF_LONG], *generator;
+	char query[512], *generator;
 	size_t gen_len;
 	zend_long inc = 1;
 	ibase_db_link *ib_link;
@@ -1287,15 +1287,12 @@ PHP_FUNCTION(ibase_gen_id)
 		RETURN_FALSE;
 	}
 
-	/* a quoted name needs two more bytes */
-	if (gen_len > (METADATALENGTH) + 2) {
+	if (snprintf(query, sizeof(query), "SELECT GEN_ID(%s," ZEND_LONG_FMT ") FROM RDB$DATABASE", generator, inc) >= (int)sizeof(query)) {
 		php_error_docref(NULL, E_WARNING, "Invalid generator name");
 		RETURN_FALSE;
 	}
 
 	PHP_IBASE_LINK_TRANS(link, ib_link, trans);
-
-	snprintf(query, sizeof(query), "SELECT GEN_ID(%s," ZEND_LONG_FMT ") FROM rdb$database", generator, inc);
 
 	/* allocate a minimal descriptor area */
 	out_sqlda.sqln = out_sqlda.sqld = 1;
@@ -1317,13 +1314,7 @@ PHP_FUNCTION(ibase_gen_id)
 	/* don't return the generator value as a string unless it doesn't fit in a long */
 #if SIZEOF_ZEND_LONG < 8
 	if (result < ZEND_LONG_MIN || result > ZEND_LONG_MAX) {
-		char *res;
-		int l;
-
-		l = spprintf(&res, 0, "%" LL_MASK "d", result);
-		RETVAL_STRINGL(res, l);
-		efree(res);
-		return;
+		RETURN_STR(zend_strpprintf(0, "%" LL_MASK "d", result));
 	}
 #endif
 	RETURN_LONG((zend_long)result);
