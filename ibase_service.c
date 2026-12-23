@@ -157,7 +157,7 @@ PHP_FUNCTION(ibase_service_attach)
 {
 	size_t hlen = 0, ulen = 0, plen = 0;
 	ibase_service *svm;
-	char *host = NULL, *user = NULL, *pass = NULL;
+	char *host = NULL, *user = NULL, *pass = NULL, *c;
 	char buf[350];
 	char loc[128] = "service_mgr";
 	isc_svc_handle handle = 0;
@@ -169,6 +169,16 @@ PHP_FUNCTION(ibase_service_attach)
 			&host, &hlen, &user, &ulen, &pass, &plen)) {
 
 		RETURN_FALSE;
+	}
+
+	/* like ibase_connect(), fall back to the defaults in php.ini */
+	if (!ulen && (c = INI_STR("ibase.default_user"))) {
+		user = c;
+		ulen = strlen(c);
+	}
+	if (!plen && (c = INI_STR("ibase.default_password"))) {
+		pass = c;
+		plen = strlen(c);
 	}
 
 	if (ulen > 63) {
