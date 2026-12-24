@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 1600a7797337dc34e19d30e35e6edba5347a5a49 */
+ * Stub hash: b16178862ee0fd8eb8679a42ea490cc35608b880 */
 
 ZEND_BEGIN_ARG_INFO_EX(arginfo_ibase_connect, 0, 0, 0)
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, database, IS_STRING, 0, "\"\"")
