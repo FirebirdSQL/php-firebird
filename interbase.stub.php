@@ -551,6 +551,7 @@ function ibase_name_result($result, string $name): bool { die; }
 /**
  * ibase_prepare(string $query)
  * ibase_prepare(resource $link_identifier, string $query)
+ * ibase_prepare(resource $trans_identifier, string $query)
  * ibase_prepare(resource $link_identifier, resource $trans_identifier, string $query)
  *
  * @param resource|string $link_identifier
