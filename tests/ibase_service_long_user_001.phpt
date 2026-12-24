@@ -3,7 +3,7 @@ ibase_add_user(), ibase_modify_user(), ibase_delete_user() with long names
 --SKIPIF--
 <?php
 include("skipif.inc");
-if (get_fb_version() < 30) die("skip needs Firebird 3.0 or later (SEC$USERS)");
+if (get_fb_version() < 30) die('skip needs Firebird 3.0 or later (SEC$USERS)');
 ?>
 --FILE--
 <?php
