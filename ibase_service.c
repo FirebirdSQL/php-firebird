@@ -33,6 +33,7 @@
 
 #include "php_interbase.h"
 #include "php_ibase_includes.h"
+#include "zend_smart_str.h"
 
 typedef struct {
 	isc_svc_handle handle;
@@ -75,14 +76,61 @@ void php_ibase_service_minit(INIT_FUNC_ARGS) /* {{{ */
 }
 /* }}} */
 
+/* Append a string item with a 2-byte length to a service parameter block */
+static bool _php_ibase_spb_str(smart_str *spb, char tag, const char *s, size_t len) /* {{{ */
+{
+	if (len > 0xFFFF) {
+		_php_ibase_module_error("Internal error: SPB item too long (%zd)", len);
+		return false;
+	}
+	smart_str_appendc(spb, tag);
+	smart_str_appendc(spb, (char)len);
+	smart_str_appendc(spb, (char)(len >> 8));
+	smart_str_appendl(spb, s, len);
+	return true;
+}
+/* }}} */
+
+/* Append a 4-byte integer item to a service parameter block */
+static void _php_ibase_spb_int(smart_str *spb, char tag, zend_long value) /* {{{ */
+{
+	smart_str_appendc(spb, tag);
+	smart_str_appendc(spb, (char)value);
+	smart_str_appendc(spb, (char)(value >> 8));
+	smart_str_appendc(spb, (char)(value >> 16));
+	smart_str_appendc(spb, (char)(value >> 24));
+}
+/* }}} */
+
+/* Start a service action; frees the parameter block */
+static bool _php_ibase_spb_start(ibase_service *svm, smart_str *spb) /* {{{ */
+{
+	bool ok;
+
+	if (ZSTR_LEN(spb->s) > 0xFFFF) {
+		_php_ibase_module_error("Internal error: SPB too long (%zd)", ZSTR_LEN(spb->s));
+		smart_str_free(spb);
+		return false;
+	}
+	ok = !isc_service_start(IB_STATUS, &svm->handle, NULL,
+		(unsigned short)ZSTR_LEN(spb->s), ZSTR_VAL(spb->s));
+	smart_str_free(spb);
+	if (!ok) {
+		IBASE_SVC_ERROR(svm);
+	}
+	return ok;
+}
+/* }}} */
+
 static void _php_ibase_user(INTERNAL_FUNCTION_PARAMETERS, char operation) /* {{{ */
 {
 	/* user = 0, password = 1, first_name = 2, middle_name = 3, last_name = 4 */
 	static char const user_flags[] = { isc_spb_sec_username, isc_spb_sec_password,
 	    isc_spb_sec_firstname, isc_spb_sec_middlename, isc_spb_sec_lastname };
-	char buf[128], *args[] = { NULL, NULL, NULL, NULL, NULL };
-	int i, args_len[] = { 0, 0, 0, 0, 0 };
-	unsigned short spb_len = 1;
+	char *args[] = { NULL, NULL, NULL, NULL, NULL };
+	size_t args_len[] = { 0, 0, 0, 0, 0 };
+	int i;
+	smart_str spb = {0};
 	zval *res;
 	ibase_service *svm;
 
@@ -102,28 +150,17 @@ static void _php_ibase_user(INTERNAL_FUNCTION_PARAMETERS, char operation) /* {{{
 		RETURN_FALSE;
 	}
 
-	buf[0] = operation;
+	smart_str_appendc(&spb, operation);
 
 	for (i = 0; i < sizeof(user_flags); ++i) {
-		if (args[i] != NULL) {
-			int chunk = slprintf(&buf[spb_len], sizeof(buf) - spb_len, "%c%c%c%s",
-				user_flags[i], (char)args_len[i], (char)(args_len[i] >> 8), args[i]);
-
-			if ((spb_len + chunk) > sizeof(buf) || chunk <= 0) {
-				_php_ibase_module_error("Internal error: insufficient buffer space for SPB (%d)", spb_len);
-				RETURN_FALSE;
-			}
-			spb_len += chunk;
+		if (args[i] != NULL && !_php_ibase_spb_str(&spb, user_flags[i], args[i], args_len[i])) {
+			smart_str_free(&spb);
+			RETURN_FALSE;
 		}
 	}
 
 	/* now start the job */
-	if (isc_service_start(IB_STATUS, &svm->handle, NULL, spb_len, buf)) {
-		IBASE_SVC_ERROR(svm);
-		RETURN_FALSE;
-	}
-
-	RETURN_TRUE;
+	RETURN_BOOL(_php_ibase_spb_start(svm, &spb));
 }
 /* }}} */
 
@@ -410,8 +447,9 @@ static void _php_ibase_backup_restore(INTERNAL_FUNCTION_PARAMETERS, char operati
 	 * IBASE_LEGACY_RESTORE_ARGS in ibase.legacy_flags.
 	 */
 	zval *res;
-	char *db, *bk, *src, *dst, buf[200];
-	size_t dblen, bklen, srclen, dstlen, spb_len;
+	char *db, *bk, *src, *dst;
+	size_t dblen, bklen, srclen, dstlen;
+	smart_str spb = {0};
 	zend_long opts = 0;
 	zend_bool verbose = 0;
 	ibase_service *svm;
@@ -439,23 +477,20 @@ static void _php_ibase_backup_restore(INTERNAL_FUNCTION_PARAMETERS, char operati
 	}
 
 	/* fill the param buffer */
-	spb_len = slprintf(buf, sizeof(buf), "%c%c%c%c%s%c%c%c%s%c%c%c%c%c",
-		operation, isc_spb_dbname, (char)dblen, (char)(dblen >> 8), db,
-		isc_spb_bkp_file, (char)bklen, (char)(bklen >> 8), bk, isc_spb_options,
-		(char)opts,(char)(opts >> 8), (char)(opts >> 16), (char)(opts >> 24));
+	smart_str_appendc(&spb, operation);
+	if (!_php_ibase_spb_str(&spb, isc_spb_dbname, db, dblen)
+			|| !_php_ibase_spb_str(&spb, isc_spb_bkp_file, bk, bklen)) {
+		smart_str_free(&spb);
+		RETURN_FALSE;
+	}
+	_php_ibase_spb_int(&spb, isc_spb_options, opts);
 
 	if (verbose) {
-		buf[spb_len++] = isc_spb_verbose;
-	}
-
-	if (spb_len > sizeof(buf) || spb_len <= 0) {
-		_php_ibase_module_error("Internal error: insufficient buffer space for SPB (%zd)", spb_len);
-		RETURN_FALSE;
+		smart_str_appendc(&spb, isc_spb_verbose);
 	}
 
 	/* now start the backup/restore job */
-	if (isc_service_start(IB_STATUS, &svm->handle, NULL, (unsigned short)spb_len, buf)) {
-		IBASE_SVC_ERROR(svm);
+	if (!_php_ibase_spb_start(svm, &spb)) {
 		RETURN_FALSE;
 	}
 
@@ -486,9 +521,9 @@ PHP_FUNCTION(ibase_restore)
 static void _php_ibase_service_action(INTERNAL_FUNCTION_PARAMETERS, char svc_action) /* {{{ */
 {
 	zval *res;
-	char buf[128], *db;
+	char *db;
 	size_t dblen;
-	int spb_len;
+	smart_str spb = {0};
 	zend_long action, argument = 0;
 	ibase_service *svm;
 
@@ -546,28 +581,28 @@ options_argument:
 			case isc_spb_prp_deny_new_transactions:
 			case isc_spb_prp_deny_new_attachments:
 			case isc_spb_prp_set_sql_dialect:
-				spb_len = slprintf(buf, sizeof(buf), "%c%c%c%c%s%c%c%c%c%c",
-					svc_action, isc_spb_dbname, (char)dblen, (char)(dblen >> 8), db,
-					(char)action, (char)argument, (char)(argument >> 8), (char)(argument >> 16),
-					(char)(argument >> 24));
+				smart_str_appendc(&spb, svc_action);
+				if (!_php_ibase_spb_str(&spb, isc_spb_dbname, db, dblen)) {
+					smart_str_free(&spb);
+					RETURN_FALSE;
+				}
+				_php_ibase_spb_int(&spb, (char)action, argument);
 				break;
 
 			case isc_spb_prp_reserve_space:
 			case isc_spb_prp_write_mode:
 			case isc_spb_prp_access_mode:
-				spb_len = slprintf(buf, sizeof(buf), "%c%c%c%c%s%c%c",
-					isc_action_svc_properties, isc_spb_dbname, (char)dblen, (char)(dblen >> 8),
-					db, (char)action, (char)argument);
+				smart_str_appendc(&spb, isc_action_svc_properties);
+				if (!_php_ibase_spb_str(&spb, isc_spb_dbname, db, dblen)) {
+					smart_str_free(&spb);
+					RETURN_FALSE;
+				}
+				smart_str_appendc(&spb, (char)action);
+				smart_str_appendc(&spb, (char)argument);
 		}
 	}
 
-	if (spb_len > sizeof(buf) || spb_len == -1) {
-		_php_ibase_module_error("Internal error: insufficient buffer space for SPB (%d)", spb_len);
-		RETURN_FALSE;
-	}
-
-	if (isc_service_start(IB_STATUS, &svm->handle, NULL, (unsigned short)spb_len, buf)) {
-		IBASE_SVC_ERROR(svm);
+	if (!_php_ibase_spb_start(svm, &spb)) {
 		RETURN_FALSE;
 	}
 
