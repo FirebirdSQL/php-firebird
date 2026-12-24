@@ -35,7 +35,7 @@
 
 #ifndef METADATALENGTH
 #if FB_API_VER >= 40
-#    define METADATALENGTH 63*4
+#    define METADATALENGTH (63*4)
 #else
 #    define METADATALENGTH 31
 #endif
