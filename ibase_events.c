@@ -74,6 +74,10 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 		ZVAL_UNDEF(&event->callback);
 
 		_php_ibase_event_free(event->event_buffer,event->result_buffer);
+		if (event->posted_buffer) {
+			pefree(event->posted_buffer, 1);
+			event->posted_buffer = NULL;
+		}
 
 		for (i = 0; i < event->event_count; ++i) {
 			if (event->events[i]) {
@@ -94,10 +98,16 @@ static void _php_ibase_free_event_rsrc(zend_resource *rsrc) /* {{{ */
 }
 /* }}} */
 
+static void (*prev_interrupt_function)(zend_execute_data *execute_data);
+static void _php_ibase_interrupt(zend_execute_data *execute_data);
+
 void php_ibase_events_minit(INIT_FUNC_ARGS) /* {{{ */
 {
 	le_event = zend_register_list_destructors_ex(_php_ibase_free_event_rsrc, NULL,
 		LE_EVENT, module_number);
+
+	prev_interrupt_function = zend_interrupt_function;
+	zend_interrupt_function = _php_ibase_interrupt;
 }
 /* }}} */
 
@@ -203,6 +213,23 @@ PHP_FUNCTION(ibase_wait_event)
 }
 /* }}} */
 
+#if PHP_VERSION_ID >= 80200
+# define IBASE_ATOMIC_INIT(p, v) zend_atomic_bool_init(p, v)
+# define IBASE_ATOMIC_SET(p, v) zend_atomic_bool_store(p, v)
+# define IBASE_ATOMIC_GET(p) zend_atomic_bool_load(p)
+# define IBASE_ATOMIC_XCHG(p, v) zend_atomic_bool_exchange(p, v)
+#else
+# define IBASE_ATOMIC_INIT(p, v) (*(p) = (v))
+# define IBASE_ATOMIC_SET(p, v) (*(p) = (v))
+# define IBASE_ATOMIC_GET(p) (*(p))
+static zend_always_inline zend_bool IBASE_ATOMIC_XCHG(volatile zend_bool *p, zend_bool v)
+{
+	zend_bool old = *p;
+	*p = v;
+	return old;
+}
+#endif
+
 #if FB_API_VER >= 20
 #define PHP_ISC_CALLBACK ISC_EVENT_CALLBACK
 static ISC_EVENT_CALLBACK _php_ibase_callback(ibase_event *event, /* {{{ */
@@ -213,58 +240,117 @@ static isc_callback  _php_ibase_callback(ibase_event *event, /* {{{ */
 	unsigned short buffer_size, unsigned char *result_buf)
 #endif
 {
-	/* this function is called asynchronously by the Interbase client library. */
-	FBIRD_TSRMLS_FETCH_FROM_CTX(event->thread_ctx);
-
 	/**
-	 * The callback function is called when the event is first registered and when the event
-	 * is cancelled. I consider this is a bug. By clearing event->callback first and setting
-	 * it to -1 later, we make sure nothing happens if no event was actually posted.
+	 * This function is called by the client library on a thread of its own, so it must not
+	 * touch PHP: calling into the engine here crashes, or fails with "Maximum call stack size
+	 * reached" since PHP 8.3. Keep the counts and interrupt PHP's VM, which then calls
+	 * _php_ibase_interrupt() on PHP's thread.
+	 *
+	 * The client library also calls this when the event is first registered and when it is
+	 * cancelled (without a buffer); the first call is told apart by the NEW state.
 	 */
-	switch (event->state) {
+	if (event->state == DEAD || result_buf == NULL || buffer_size == 0) {
+		return 0;
+	}
+
+	memcpy(event->posted_buffer, result_buf, MIN(buffer_size, event->buffer_size));
+	IBASE_ATOMIC_SET(&event->posted, 1);
+	IBASE_ATOMIC_SET(event->vm_interrupt, 1);
+
+	return 0;
+}
+/* }}} */
+
+/* Handle one posted event on PHP's thread */
+static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
+{
+	if (event->state == ACTIVE) {
 		unsigned short i;
 		ISC_ULONG occurred_event[15];
 		zval return_value, args[2];
+		int occurred = -1;
 
-		default: /* == DEAD */
-			break;
-		case ACTIVE:
-			/* copy the updated results into the result buffer */
-			memcpy(event->result_buffer, result_buf, buffer_size);
+		/* copy the updated results into the result buffer */
+		memcpy(event->result_buffer, event->posted_buffer, event->buffer_size);
 
-			ZVAL_RES(&args[1], event->link_res);
-
-			/* find out which event occurred */
-			isc_event_counts(occurred_event, buffer_size, event->event_buffer, event->result_buffer);
-			for (i = 0; i < event->event_count; ++i) {
-				if (occurred_event[i]) {
-					ZVAL_STRING(&args[0], event->events[i]);
-					//efree(event->events[i]);
-					break;
-				}
+		/* find out which event occurred */
+		isc_event_counts(occurred_event, event->buffer_size, event->event_buffer, event->result_buffer);
+		for (i = 0; i < event->event_count; ++i) {
+			if (occurred_event[i]) {
+				occurred = i;
+				break;
 			}
+		}
+
+		if (occurred >= 0) {
+			ZVAL_STRING(&args[0], event->events[occurred]);
+			ZVAL_RES(&args[1], event->link_res);
 
 			/* call the callback provided by the user */
 			if (SUCCESS != call_user_function(NULL, NULL,
 					&event->callback, &return_value, 2, args)) {
-				_php_ibase_module_error("Error calling callback %s", Z_STRVAL(event->callback));
-				break;
-			}
-
-			if (Z_TYPE(return_value) == IS_FALSE) {
+				zval_ptr_dtor(&args[0]);
+				_php_ibase_module_error("Error calling event callback");
 				event->state = DEAD;
-				break;
+				return;
 			}
-		case NEW:
-			/* re-register the event */
-			if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, buffer_size,
-				event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
+			zval_ptr_dtor(&args[0]);
 
-				_php_ibase_error();
+			if (Z_TYPE(return_value) == IS_FALSE || event->state == DEAD || event->link == NULL) {
+				zval_ptr_dtor(&return_value);
+				event->state = DEAD;
+				return;
 			}
-			event->state = ACTIVE;
+			zval_ptr_dtor(&return_value);
+		}
+	} else if (event->state != NEW) {
+		return;
 	}
-	return 0;
+
+	/* re-register the event */
+	event->state = ACTIVE;
+	if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, event->buffer_size,
+		event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
+
+		_php_ibase_error();
+		event->state = DEAD;
+	}
+}
+/* }}} */
+
+/* Runs on PHP's thread when the VM was interrupted: call the handlers of posted events */
+static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
+{
+	zend_resource *res, **posted = NULL;
+	uint32_t i, count = 0, size = 0;
+
+	ZEND_HASH_FOREACH_PTR(&EG(regular_list), res) {
+		if (res->type == le_event && res->ptr
+				&& IBASE_ATOMIC_XCHG(&((ibase_event *)res->ptr)->posted, 0)) {
+			if (count == size) {
+				size = size ? size * 2 : 4;
+				posted = safe_erealloc(posted, size, sizeof(*posted), 0);
+			}
+			GC_ADDREF(res);
+			posted[count++] = res;
+		}
+	} ZEND_HASH_FOREACH_END();
+
+	/* the handlers may free events, or register new ones */
+	for (i = 0; i < count; ++i) {
+		res = posted[i];
+		if (res->type == le_event && res->ptr && !EG(exception)) {
+			_php_ibase_event_dispatch((ibase_event *)res->ptr);
+		}
+		zend_list_delete(res);
+	}
+	if (posted) {
+		efree(posted);
+	}
+
+	if (prev_interrupt_function) {
+		prev_interrupt_function(execute_data);
+	}
 }
 /* }}} */
 
@@ -362,11 +448,18 @@ PHP_FUNCTION(ibase_set_event_handler)
 	_php_ibase_event_block(ib_link, event->event_count, event->events,
 		&buffer_size, &event->event_buffer, &event->result_buffer);
 
+	/* filled by the client library's thread, see _php_ibase_callback() */
+	event->buffer_size = buffer_size;
+	event->posted_buffer = pemalloc(buffer_size, 1);
+	IBASE_ATOMIC_INIT(&event->posted, 0);
+	event->vm_interrupt = &EG(vm_interrupt);
+
 	/* now register the events with the Interbase API */
 	if (isc_que_events(IB_STATUS, &ib_link->handle, &event->event_id, buffer_size,
 		event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
+		pefree(event->posted_buffer, 1);
 		efree(event);
 		RETURN_FALSE;
 	}
