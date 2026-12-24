@@ -934,7 +934,12 @@ PHP_FUNCTION(ibase_drop_db)
 /* {{{ proto resource ibase_trans([int trans_args [, resource link_identifier [, ... ], int trans_args [, resource link_identifier [, ... ]] [, ...]]])
    Start a transaction over one or several databases */
 
-#define TPB_MAX_SIZE (8*sizeof(char))
+/* The longest buffer _php_ibase_populate_trans() builds, one term per group of items */
+#define TPB_MAX_SIZE (1 /* isc_tpb_version3 */ \
+	+ 1 /* isc_tpb_read or isc_tpb_write */ \
+	+ 2 /* isc_tpb_read_committed, isc_tpb_rec_version or isc_tpb_no_rec_version */ \
+	+ 1 /* isc_tpb_wait or isc_tpb_nowait */ \
+	+ 2 + sizeof(ISC_SHORT) /* isc_tpb_lock_timeout, its length, the timeout */)
 
 void _php_ibase_populate_trans(zend_long trans_argl, zend_long trans_timeout, char *last_tpb, unsigned short *len) /* {{{ */
 {
