@@ -1,0 +1,26 @@
+{
+    "name": "firebirdsql/php-firebird",
+    "description": "PHP extension for the Firebird database: the ibase_* and fbird_* functions (extension name: interbase)",
+    "type": "php-ext",
+    "license": "PHP-3.01",
+    "keywords": ["firebird", "firebirdsql", "interbase", "ibase", "database"],
+    "homepage": "https://github.com/FirebirdSQL/php-firebird",
+    "support": {
+        "issues": "https://github.com/FirebirdSQL/php-firebird/issues",
+        "source": "https://github.com/FirebirdSQL/php-firebird"
+    },
+    "require": {
+        "php": ">=7.4,<8.7"
+    },
+    "php-ext": {
+        "extension-name": "interbase",
+        "os-families-exclude": ["windows"],
+        "configure-options": [
+            {
+                "name": "with-interbase",
+                "description": "Firebird base install directory, if fb_config is not in the PATH (default: /opt/firebird)",
+                "needs-value": true
+            }
+        ]
+    }
+}
