@@ -65,6 +65,12 @@ const IBASE_PHPDATE = UNKNOWN;
 
 /**
  * @var int
+ * @cvalue PHP_IBASE_FETCH_SYNC
+ */
+const IBASE_FETCH_SYNC = UNKNOWN;
+
+/**
+ * @var int
  * @cvalue PHP_INTERBASE_VER
  */
 const IBASE_VER = UNKNOWN;

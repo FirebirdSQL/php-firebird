@@ -174,6 +174,7 @@ typedef struct _ib_query {
 	zend_resource *trans_res;
 	zend_resource *res;
 	isc_stmt_handle stmt;
+	ISC_INT64 sync_packets;
 	XSQLDA *in_sqlda, *out_sqlda;
 	unsigned short type, has_more_rows, is_open;
 	unsigned short dialect;
@@ -223,6 +224,7 @@ enum php_interbase_fetch_option {
 	PHP_IBASE_FETCH_BLOBS        = 1,
 	PHP_IBASE_UNIXTIME           = 4,
 	PHP_IBASE_PHPDATE            = 8,
+	PHP_IBASE_FETCH_SYNC         = 16,
 };
 
 /*

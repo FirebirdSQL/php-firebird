@@ -5,6 +5,26 @@ In order for this extension to work, there are DLL files that must be available 
 
 If you installed the Firebird/InterBase database server on the same machine PHP is running on, you will have this DLL already and fbclient.dll, gds32.dll (gds32.dll is generated from the installer for legacy applications) will already be in the PATH.
 
+## Synchronous fetching over TCP
+
+Some Firebird servers log `335544364` (request synchronization error) when
+the client requests another batch before receiving the end of the cursor.
+If you see this in the server trace, pass `IBASE_FETCH_SYNC` on every fetch
+of the affected result, starting with the first row.
+
+```php
+while (($row = ibase_fetch_assoc($result, IBASE_FETCH_SYNC)) !== false) {
+    // Process the row.
+}
+```
+
+The flag also works with `ibase_fetch_row()` and `ibase_fetch_object()` and
+can be combined with other fetch flags using `|`. It adds a synchronous
+transaction info request so the client reads pending replies before the
+next fetch. Firebird clients with local wire counters (5.0.2 and later)
+can skip this request for buffered rows. Without those counters, expect
+an extra round trip per row. The default fetch behaviour is unchanged.
+
 ## Building the driver
 
 ### Build the driver on Linux

@@ -1119,6 +1119,7 @@ static int _php_ibase_exec(INTERNAL_FUNCTION_PARAMETERS, ibase_query *ib_query, 
 	}
 
 	if (ib_query->out_sqlda) { /* output variables in select, select for update */
+		ib_query->sync_packets = -1;
 		ib_query->has_more_rows = 1;
 		ib_query->is_open = 1;
 	}
@@ -1783,6 +1784,47 @@ void _php_ibase_insert_alias(HashTable *ht, const char *alias)
 	zend_hash_str_add_new(ht, alias, alias_len, &t2);
 }
 
+/* Firebird 5.0.2+ answers fb_info_wire_snd_packets locally. Use the item
+ * number so a newer runtime also works with older build headers. */
+static ISC_INT64 _php_ibase_sent_packets(isc_db_handle *db)
+{
+	const ISC_UCHAR item = 154; /* fb_info_wire_snd_packets */
+	ISC_UCHAR data[16] = {0};
+	ISC_STATUS status[20];
+
+	if (IBG(client_major_version) >= 5 &&
+			!isc_database_info(status, db, 1, (const char *) &item, sizeof(data), (char *) data) &&
+			data[0] == item) {
+		int len = (int) isc_portable_integer(data + 1, 2);
+		if (len == 4 || len == 8) {
+			return isc_portable_integer(data + 3, len);
+		}
+	}
+	return -1;
+}
+
+/* A synchronous request makes the remote provider read the pending batch,
+ * including its end-of-cursor marker, before another fetch can be queued.
+ * Skip the round trip for buffered rows when the client has wire counters. */
+static ISC_STATUS _php_ibase_sync_batch(ibase_query *query)
+{
+	/* Use transaction info. Statement info can raise a queued fetch error
+	 * before the preceding rows are delivered. */
+	const char item = isc_info_tra_id;
+	char data[16];
+	ISC_STATUS rc;
+
+	if (query->sync_packets >= 0 && query->sync_packets == _php_ibase_sent_packets(&query->link->handle)) {
+		return 0;
+	}
+
+	rc = isc_transaction_info(IB_STATUS, &query->trans->handle, 1, &item, sizeof(data), data);
+	if (!rc) {
+		query->sync_packets = _php_ibase_sent_packets(&query->link->handle);
+	}
+	return rc;
+}
+
 static void _php_ibase_fetch_hash(INTERNAL_FUNCTION_PARAMETERS, int fetch_type) /* {{{ */
 {
 	zval *res_arg, *result;
@@ -1806,7 +1848,8 @@ static void _php_ibase_fetch_hash(INTERNAL_FUNCTION_PARAMETERS, int fetch_type) 
 	assert(ib_query->out_fields_count > 0);
 
 	if (ib_query->statement_type != isc_info_sql_stmt_exec_procedure) {
-		if (isc_dsql_fetch(IB_STATUS, &ib_query->stmt, 1, ib_query->out_sqlda)) {
+		if (isc_dsql_fetch(IB_STATUS, &ib_query->stmt, 1, ib_query->out_sqlda) ||
+				((flag & PHP_IBASE_FETCH_SYNC) && _php_ibase_sync_batch(ib_query))) {
 			ib_query->has_more_rows = 0;
 			ib_query->is_open = 0;
 
