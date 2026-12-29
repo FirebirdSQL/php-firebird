@@ -238,8 +238,27 @@ static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCH
 }
 /* }}} */
 
+/* A handler threw: set the exception aside so the other handlers run; the interrupt
+ * rethrows it, chained to any others. Returns 0 if handling has to stop instead: on
+ * exit(), or when autoload is using PHP's one slot for a set-aside exception. */
+static zend_bool _php_ibase_event_set_aside(zend_bool can_save, zend_bool *saved) /* {{{ */
+{
+#if PHP_VERSION_ID >= 80000
+	if (zend_is_unwind_exit(EG(exception))) {
+		return 0;
+	}
+#endif
+	if (!can_save) {
+		return 0;
+	}
+	zend_exception_save();
+	*saved = 1;
+	return 1;
+}
+/* }}} */
+
 /* Handle one posted event on PHP's thread */
-static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
+static void _php_ibase_event_dispatch(ibase_event *event, zend_bool can_save, zend_bool *saved) /* {{{ */
 {
 	if (event->state == ACTIVE) {
 		unsigned short i;
@@ -251,7 +270,7 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 
 		/* find out which events occurred, and call the handler for each of them */
 		isc_event_counts(occurred_event, event->buffer_size, event->event_buffer, event->result_buffer);
-		for (i = 0; i < event->event_count && !EG(exception); ++i) {
+		for (i = 0; i < event->event_count; ++i) {
 			if (!occurred_event[i]) {
 				continue;
 			}
@@ -268,6 +287,10 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 				return;
 			}
 			zval_ptr_dtor(&args[0]);
+
+			if (EG(exception) && !_php_ibase_event_set_aside(can_save, saved)) {
+				break;
+			}
 
 			if (Z_TYPE(return_value) == IS_FALSE || event->state == DEAD || event->link == NULL) {
 				zval_ptr_dtor(&return_value);
@@ -304,7 +327,7 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 		IBG(in_event_interrupt) = 1;
 
 		/* A handler may free events or register new ones, so look from the start again
-		 * after each. If one is already pending, leave events posted for the next interrupt. */
+		 * after each. If an exception is pending, leave events posted for the next interrupt. */
 		while (!EG(exception)) {
 			for (event = IBG(event_list); event; event = event->next) {
 				if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
@@ -318,22 +341,11 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 			/* keep the event alive while its handler runs */
 			res = event->res;
 			GC_ADDREF(res);
-			_php_ibase_event_dispatch(event);
+			_php_ibase_event_dispatch(event, can_save, &saved);
 			zend_list_delete(res);
-
-			/* A handler threw: set the exception aside so the other handlers run, and
-			 * rethrow it below, chained to any others. exit() stops everything. */
-			if (EG(exception) && can_save) {
-#if PHP_VERSION_ID >= 80000
-				if (zend_is_unwind_exit(EG(exception))) {
-					break;
-				}
-#endif
-				zend_exception_save();
-				saved = 1;
-			}
 		}
 
+		/* rethrow what handlers threw, see _php_ibase_event_set_aside() */
 		if (saved) {
 			zend_exception_restore();
 		}
