@@ -214,36 +214,6 @@ PHP_FUNCTION(ibase_wait_event)
 }
 /* }}} */
 
-#if PHP_VERSION_ID >= 80200
-# define IBASE_ATOMIC_INIT(p, v) zend_atomic_bool_init(p, v)
-# define IBASE_ATOMIC_SET(p, v) zend_atomic_bool_store(p, v)
-# define IBASE_ATOMIC_GET(p) zend_atomic_bool_load(p)
-# define IBASE_ATOMIC_XCHG(p, v) zend_atomic_bool_exchange(p, v)
-#else
-/* PHP < 8.2 has no zend_atomic: use the compiler's atomics, as zend_atomic.h does */
-# define IBASE_ATOMIC_INIT(p, v) (*(p) = (v))
-# if defined(_MSC_VER)
-#  include <intrin.h>
-#  define IBASE_ATOMIC_SET(p, v) ((void)_InterlockedExchange8((volatile char *)(p), (char)(v)))
-#  define IBASE_ATOMIC_GET(p) ((zend_bool)_InterlockedOr8((volatile char *)(p), 0))
-#  define IBASE_ATOMIC_XCHG(p, v) ((zend_bool)_InterlockedExchange8((volatile char *)(p), (char)(v)))
-# elif defined(__GNUC__) || defined(__clang__)
-#  define IBASE_ATOMIC_SET(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
-#  define IBASE_ATOMIC_GET(p) __atomic_load_n((p), __ATOMIC_SEQ_CST)
-#  define IBASE_ATOMIC_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
-# else
-#  warning "No atomic operations for this compiler, event handlers may misbehave"
-#  define IBASE_ATOMIC_SET(p, v) (*(p) = (v))
-#  define IBASE_ATOMIC_GET(p) (*(p))
-static zend_always_inline zend_bool IBASE_ATOMIC_XCHG(volatile zend_bool *p, zend_bool v)
-{
-	zend_bool old = *p;
-	*p = v;
-	return old;
-}
-# endif
-#endif
-
 static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCHAR *result_buf) /* {{{ */
 {
 	ibase_event *event = arg;
