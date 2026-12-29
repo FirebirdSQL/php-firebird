@@ -273,22 +273,18 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 		unsigned short i;
 		ISC_ULONG occurred_event[15];
 		zval return_value, args[2];
-		int occurred = -1;
 
 		/* copy the updated results into the result buffer */
 		memcpy(event->result_buffer, event->posted_buffer, event->buffer_size);
 
-		/* find out which event occurred */
+		/* find out which events occurred, and call the handler for each of them */
 		isc_event_counts(occurred_event, event->buffer_size, event->event_buffer, event->result_buffer);
-		for (i = 0; i < event->event_count; ++i) {
-			if (occurred_event[i]) {
-				occurred = i;
-				break;
+		for (i = 0; i < event->event_count && !EG(exception); ++i) {
+			if (!occurred_event[i]) {
+				continue;
 			}
-		}
 
-		if (occurred >= 0) {
-			ZVAL_STRING(&args[0], event->events[occurred]);
+			ZVAL_STRING(&args[0], event->events[i]);
 			ZVAL_RES(&args[1], event->link_res);
 
 			/* call the callback provided by the user */
