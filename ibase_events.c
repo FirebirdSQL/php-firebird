@@ -230,15 +230,8 @@ static zend_always_inline zend_bool IBASE_ATOMIC_XCHG(volatile zend_bool *p, zen
 }
 #endif
 
-#if FB_API_VER >= 20
-#define PHP_ISC_CALLBACK ISC_EVENT_CALLBACK
 static ISC_EVENT_CALLBACK _php_ibase_callback(ibase_event *event, /* {{{ */
 	ISC_USHORT buffer_size, ISC_UCHAR *result_buf)
-#else
-#define PHP_ISC_CALLBACK isc_callback
-static isc_callback  _php_ibase_callback(ibase_event *event, /* {{{ */
-	unsigned short buffer_size, unsigned char *result_buf)
-#endif
 {
 	/**
 	 * This function is called by the client library on a thread of its own, so it must not
@@ -310,7 +303,7 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 	/* re-register the event */
 	event->state = ACTIVE;
 	if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, event->buffer_size,
-		event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
+		event->event_buffer,(ISC_EVENT_CALLBACK)_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
 		event->state = DEAD;
@@ -456,7 +449,7 @@ PHP_FUNCTION(ibase_set_event_handler)
 
 	/* now register the events with the Interbase API */
 	if (isc_que_events(IB_STATUS, &ib_link->handle, &event->event_id, buffer_size,
-		event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
+		event->event_buffer,(ISC_EVENT_CALLBACK)_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
 		pefree(event->posted_buffer, 1);
