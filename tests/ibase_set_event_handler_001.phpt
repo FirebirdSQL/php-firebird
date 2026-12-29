@@ -2,7 +2,6 @@
 ibase_set_event_handler(): handlers run on PHP's thread
 --SKIPIF--
 <?php
-if (PHP_OS == "WINNT") echo "skip";
 include("skipif.inc");
 ?>
 --FILE--
