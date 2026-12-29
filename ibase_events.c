@@ -22,6 +22,7 @@
 #endif
 
 #include "php.h"
+#include "zend_exceptions.h"
 
 /*
 * Since PHP 8 we have troubles building sources on Windows,
@@ -295,24 +296,48 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 {
 	ibase_event *event;
 	zend_resource *res;
+	/* PHP's one slot for a set-aside exception; leave it alone if autoload is using it */
+	zend_bool can_save = EG(prev_exception) == NULL, saved = 0;
 
-	/* A handler may free events or register new ones, so look from the start again
-	 * after each. On an exception the rest stay posted for the next interrupt. */
-	while (!EG(exception)) {
-		for (event = IBG(event_list); event; event = event->next) {
-			if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
+	/* An interrupt inside a handler: the round already running picks up its events */
+	if (!IBG(in_event_interrupt)) {
+		IBG(in_event_interrupt) = 1;
+
+		/* A handler may free events or register new ones, so look from the start again
+		 * after each. If one is already pending, leave events posted for the next interrupt. */
+		while (!EG(exception)) {
+			for (event = IBG(event_list); event; event = event->next) {
+				if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
+					break;
+				}
+			}
+			if (!event) {
 				break;
 			}
-		}
-		if (!event) {
-			break;
+
+			/* keep the event alive while its handler runs */
+			res = event->res;
+			GC_ADDREF(res);
+			_php_ibase_event_dispatch(event);
+			zend_list_delete(res);
+
+			/* A handler threw: set the exception aside so the other handlers run, and
+			 * rethrow it below, chained to any others. exit() stops everything. */
+			if (EG(exception) && can_save) {
+#if PHP_VERSION_ID >= 80000
+				if (zend_is_unwind_exit(EG(exception))) {
+					break;
+				}
+#endif
+				zend_exception_save();
+				saved = 1;
+			}
 		}
 
-		/* keep the event alive while its handler runs */
-		res = event->res;
-		GC_ADDREF(res);
-		_php_ibase_event_dispatch(event);
-		zend_list_delete(res);
+		if (saved) {
+			zend_exception_restore();
+		}
+		IBG(in_event_interrupt) = 0;
 	}
 
 	if (prev_interrupt_function) {

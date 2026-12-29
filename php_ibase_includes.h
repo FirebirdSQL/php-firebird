@@ -100,6 +100,8 @@ ZEND_BEGIN_MODULE_GLOBALS(ibase)
 	int client_minor_version;
 	/* Event handlers of this request, checked when PHP's VM is interrupted */
 	struct event *event_list;
+	/* set while handlers run, so an interrupt inside a handler doesn't start another round */
+	zend_bool in_event_interrupt;
 ZEND_END_MODULE_GLOBALS(ibase)
 
 ZEND_EXTERN_MODULE_GLOBALS(ibase)

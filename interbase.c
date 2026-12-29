@@ -473,6 +473,7 @@ static PHP_GINIT_FUNCTION(ibase)
 	ibase_globals->sql_code = *ibase_globals->errmsg = 0;
 	ibase_globals->default_link = NULL;
 	ibase_globals->event_list = NULL;
+	ibase_globals->in_event_interrupt = 0;
 	ibase_globals->get_master_interface = _php_ibase_get_fbclient_symbol("fb_get_master_interface");
 	ibase_globals->get_statement_interface = _php_ibase_get_fbclient_symbol("fb_get_statement_interface");
 
@@ -561,6 +562,7 @@ PHP_RSHUTDOWN_FUNCTION(ibase)
 {
 	IBG(num_links) = IBG(num_persistent);
 	IBG(default_link)= NULL;
+	IBG(in_event_interrupt) = 0; /* after a fatal error in an event handler */
 
 	RESET_ERRMSG;
 
