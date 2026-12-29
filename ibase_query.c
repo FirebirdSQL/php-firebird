@@ -1198,7 +1198,6 @@ PHP_FUNCTION(ibase_query)
 					ib_link->handle = db;
 					ib_link->dialect = SQL_DIALECT_CURRENT;
 					ib_link->tr_list = NULL;
-					ib_link->event_head = NULL;
 
 					RETVAL_RES(zend_register_resource(ib_link, le_link));
 					Z_TRY_ADDREF_P(return_value);

@@ -98,6 +98,8 @@ ZEND_BEGIN_MODULE_GLOBALS(ibase)
 	int client_version;
 	int client_major_version;
 	int client_minor_version;
+	/* Event handlers of this request, checked when PHP's VM is interrupted */
+	struct event *event_list;
 ZEND_END_MODULE_GLOBALS(ibase)
 
 ZEND_EXTERN_MODULE_GLOBALS(ibase)
@@ -106,7 +108,6 @@ typedef struct {
 	isc_db_handle handle;
 	struct tr_list *tr_list;
 	unsigned short dialect;
-	struct event *event_head;
 } ibase_db_link;
 
 typedef struct {
@@ -136,7 +137,9 @@ typedef struct event {
     unsigned char *event_buffer, *result_buffer;
 	zval callback;
 	void *thread_ctx;
-	struct event *event_next;
+	/* this event's resource and the next one in IBG(event_list) */
+	zend_resource *res;
+	struct event *next;
 	enum event_state { NEW, ACTIVE, DEAD } state;
 	unsigned short buffer_size;
 	/* The client library posts events on a thread of its own, which must not run PHP code.

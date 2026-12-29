@@ -56,17 +56,11 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 	event->state = DEAD;
 
 	if (event->link != NULL) {
-		ibase_event **node;
-
 		zend_list_delete(event->link_res);
 		if (event->link->handle != 0 &&
 				isc_cancel_events(IB_STATUS, &event->link->handle, &event->event_id)) {
 			_php_ibase_error();
 		}
-
-		/* delete this event from the link struct */
-		for (node = &event->link->event_head; *node != event; node = &(*node)->event_next);
-		*node = event->event_next;
 	}
 
 	if (Z_TYPE(event->callback) != IS_UNDEF) {
@@ -91,9 +85,16 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 
 static void _php_ibase_free_event_rsrc(zend_resource *rsrc) /* {{{ */
 {
-	ibase_event *e = (ibase_event *) rsrc->ptr;
+	ibase_event *e = (ibase_event *) rsrc->ptr, **node;
 
 	_php_ibase_free_event(e);
+
+	for (node = &IBG(event_list); *node; node = &(*node)->next) {
+		if (*node == e) {
+			*node = e->next;
+			break;
+		}
+	}
 	efree(e);
 }
 /* }}} */
@@ -322,31 +323,26 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 /* Runs on PHP's thread when the VM was interrupted: call the handlers of posted events */
 static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 {
-	zend_resource *res, **posted = NULL;
-	uint32_t i, count = 0, size = 0;
+	ibase_event *event;
+	zend_resource *res;
 
-	ZEND_HASH_FOREACH_PTR(&EG(regular_list), res) {
-		if (res->type == le_event && res->ptr
-				&& IBASE_ATOMIC_XCHG(&((ibase_event *)res->ptr)->posted, 0)) {
-			if (count == size) {
-				size = size ? size * 2 : 4;
-				posted = safe_erealloc(posted, size, sizeof(*posted), 0);
+	/* A handler may free events or register new ones, so look from the start again
+	 * after each. On an exception the rest stay posted for the next interrupt. */
+	while (!EG(exception)) {
+		for (event = IBG(event_list); event; event = event->next) {
+			if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
+				break;
 			}
-			GC_ADDREF(res);
-			posted[count++] = res;
 		}
-	} ZEND_HASH_FOREACH_END();
+		if (!event) {
+			break;
+		}
 
-	/* the handlers may free events, or register new ones */
-	for (i = 0; i < count; ++i) {
-		res = posted[i];
-		if (res->type == le_event && res->ptr && !EG(exception)) {
-			_php_ibase_event_dispatch((ibase_event *)res->ptr);
-		}
+		/* keep the event alive while its handler runs */
+		res = event->res;
+		GC_ADDREF(res);
+		_php_ibase_event_dispatch(event);
 		zend_list_delete(res);
-	}
-	if (posted) {
-		efree(posted);
 	}
 
 	if (prev_interrupt_function) {
@@ -465,11 +461,12 @@ PHP_FUNCTION(ibase_set_event_handler)
 		RETURN_FALSE;
 	}
 
-	event->event_next = ib_link->event_head;
-	ib_link->event_head = event;
-
 	RETVAL_RES(zend_register_resource(event, le_event));
 	Z_TRY_ADDREF_P(return_value);
+
+	event->res = Z_RES_P(return_value);
+	event->next = IBG(event_list);
+	IBG(event_list) = event;
 }
 /* }}} */
 
