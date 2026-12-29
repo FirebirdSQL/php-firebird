@@ -230,9 +230,10 @@ static zend_always_inline zend_bool IBASE_ATOMIC_XCHG(volatile zend_bool *p, zen
 }
 #endif
 
-static ISC_EVENT_CALLBACK _php_ibase_callback(ibase_event *event, /* {{{ */
-	ISC_USHORT buffer_size, ISC_UCHAR *result_buf)
+static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCHAR *result_buf) /* {{{ */
 {
+	ibase_event *event = arg;
+
 	/**
 	 * This function is called by the client library on a thread of its own, so it must not
 	 * touch PHP: calling into the engine here crashes, or fails with "Maximum call stack size
@@ -243,14 +244,12 @@ static ISC_EVENT_CALLBACK _php_ibase_callback(ibase_event *event, /* {{{ */
 	 * cancelled (without a buffer); the first call is told apart by the NEW state.
 	 */
 	if (event->state == DEAD || result_buf == NULL || buffer_size == 0) {
-		return 0;
+		return;
 	}
 
 	memcpy(event->posted_buffer, result_buf, MIN(buffer_size, event->buffer_size));
 	IBASE_ATOMIC_SET(&event->posted, 1);
 	IBASE_ATOMIC_SET(event->vm_interrupt, 1);
-
-	return 0;
 }
 /* }}} */
 
@@ -303,7 +302,7 @@ static void _php_ibase_event_dispatch(ibase_event *event) /* {{{ */
 	/* re-register the event */
 	event->state = ACTIVE;
 	if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, event->buffer_size,
-		event->event_buffer,(ISC_EVENT_CALLBACK)_php_ibase_callback, (void *)event)) {
+		event->event_buffer,_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
 		event->state = DEAD;
@@ -449,7 +448,7 @@ PHP_FUNCTION(ibase_set_event_handler)
 
 	/* now register the events with the Interbase API */
 	if (isc_que_events(IB_STATUS, &ib_link->handle, &event->event_id, buffer_size,
-		event->event_buffer,(ISC_EVENT_CALLBACK)_php_ibase_callback, (void *)event)) {
+		event->event_buffer,_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
 		pefree(event->posted_buffer, 1);
