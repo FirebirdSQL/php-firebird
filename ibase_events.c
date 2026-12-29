@@ -238,27 +238,26 @@ static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCH
 }
 /* }}} */
 
-/* A handler threw: set the exception aside so the other handlers run; the interrupt
- * rethrows it, chained to any others. Returns 0 if handling has to stop instead: on
- * exit(), or when autoload is using PHP's one slot for a set-aside exception. */
-static zend_bool _php_ibase_event_set_aside(zend_bool can_save, zend_bool *saved) /* {{{ */
+/* A handler threw: set the exception aside, chained to any earlier one, so the other
+ * handlers run; the interrupt rethrows it. Returns 0 on exit(), which stops everything. */
+static zend_bool _php_ibase_event_set_aside(zend_object **thrown) /* {{{ */
 {
 #if PHP_VERSION_ID >= 80000
 	if (zend_is_unwind_exit(EG(exception))) {
 		return 0;
 	}
 #endif
-	if (!can_save) {
-		return 0;
+	if (*thrown) {
+		zend_exception_set_previous(EG(exception), *thrown);
 	}
-	zend_exception_save();
-	*saved = 1;
+	*thrown = EG(exception);
+	EG(exception) = NULL;
 	return 1;
 }
 /* }}} */
 
 /* Handle one posted event on PHP's thread */
-static void _php_ibase_event_dispatch(ibase_event *event, zend_bool can_save, zend_bool *saved) /* {{{ */
+static void _php_ibase_event_dispatch(ibase_event *event, zend_object **thrown) /* {{{ */
 {
 	if (event->state == ACTIVE) {
 		unsigned short i;
@@ -288,7 +287,7 @@ static void _php_ibase_event_dispatch(ibase_event *event, zend_bool can_save, ze
 			}
 			zval_ptr_dtor(&args[0]);
 
-			if (EG(exception) && !_php_ibase_event_set_aside(can_save, saved)) {
+			if (EG(exception) && !_php_ibase_event_set_aside(thrown)) {
 				break;
 			}
 
@@ -319,8 +318,7 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 {
 	ibase_event *event;
 	zend_resource *res;
-	/* PHP's one slot for a set-aside exception; leave it alone if autoload is using it */
-	zend_bool can_save = EG(prev_exception) == NULL, saved = 0;
+	zend_object *thrown = NULL;
 
 	/* An interrupt inside a handler: the round already running picks up its events */
 	if (!IBG(in_event_interrupt)) {
@@ -341,13 +339,17 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 			/* keep the event alive while its handler runs */
 			res = event->res;
 			GC_ADDREF(res);
-			_php_ibase_event_dispatch(event, can_save, &saved);
+			_php_ibase_event_dispatch(event, &thrown);
 			zend_list_delete(res);
 		}
 
 		/* rethrow what handlers threw, see _php_ibase_event_set_aside() */
-		if (saved) {
-			zend_exception_restore();
+		if (thrown) {
+			if (EG(exception)) {
+				zend_exception_set_previous(EG(exception), thrown);
+			} else {
+				EG(exception) = thrown;
+			}
 		}
 		IBG(in_event_interrupt) = 0;
 	}
