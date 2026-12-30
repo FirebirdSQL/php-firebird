@@ -22,6 +22,7 @@
 #endif
 
 #include "php.h"
+#include "zend_exceptions.h"
 
 /*
 * Since PHP 8 we have troubles building sources on Windows,
@@ -40,6 +41,12 @@
 #include "php_interbase.h"
 #include "php_ibase_includes.h"
 
+/* Exceptions set aside during one interrupt, chained, and where the first one was thrown */
+typedef struct {
+	zend_object *ex;
+	const zend_op *opline;
+} ibase_event_thrown;
+
 static int le_event;
 
 static void _php_ibase_event_free(unsigned char *event_buf, unsigned char *result_buf) /* {{{ */
@@ -56,17 +63,11 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 	event->state = DEAD;
 
 	if (event->link != NULL) {
-		ibase_event **node;
-
 		zend_list_delete(event->link_res);
 		if (event->link->handle != 0 &&
 				isc_cancel_events(IB_STATUS, &event->link->handle, &event->event_id)) {
 			_php_ibase_error();
 		}
-
-		/* delete this event from the link struct */
-		for (node = &event->link->event_head; *node != event; node = &(*node)->event_next);
-		*node = event->event_next;
 	}
 
 	if (Z_TYPE(event->callback) != IS_UNDEF) {
@@ -74,6 +75,10 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 		ZVAL_UNDEF(&event->callback);
 
 		_php_ibase_event_free(event->event_buffer,event->result_buffer);
+		if (event->posted_buffer) {
+			pefree(event->posted_buffer, 1);
+			event->posted_buffer = NULL;
+		}
 
 		for (i = 0; i < event->event_count; ++i) {
 			if (event->events[i]) {
@@ -87,17 +92,30 @@ void _php_ibase_free_event(ibase_event *event) /* {{{ */
 
 static void _php_ibase_free_event_rsrc(zend_resource *rsrc) /* {{{ */
 {
-	ibase_event *e = (ibase_event *) rsrc->ptr;
+	ibase_event *e = (ibase_event *) rsrc->ptr, **node;
 
 	_php_ibase_free_event(e);
+
+	for (node = &IBG(event_list); *node; node = &(*node)->next) {
+		if (*node == e) {
+			*node = e->next;
+			break;
+		}
+	}
 	efree(e);
 }
 /* }}} */
+
+static void (*prev_interrupt_function)(zend_execute_data *execute_data);
+static void _php_ibase_interrupt(zend_execute_data *execute_data);
 
 void php_ibase_events_minit(INIT_FUNC_ARGS) /* {{{ */
 {
 	le_event = zend_register_list_destructors_ex(_php_ibase_free_event_rsrc, NULL,
 		LE_EVENT, module_number);
+
+	prev_interrupt_function = zend_interrupt_function;
+	zend_interrupt_function = _php_ibase_interrupt;
 }
 /* }}} */
 
@@ -203,68 +221,159 @@ PHP_FUNCTION(ibase_wait_event)
 }
 /* }}} */
 
-#if FB_API_VER >= 20
-#define PHP_ISC_CALLBACK ISC_EVENT_CALLBACK
-static ISC_EVENT_CALLBACK _php_ibase_callback(ibase_event *event, /* {{{ */
-	ISC_USHORT buffer_size, ISC_UCHAR *result_buf)
-#else
-#define PHP_ISC_CALLBACK isc_callback
-static isc_callback  _php_ibase_callback(ibase_event *event, /* {{{ */
-	unsigned short buffer_size, unsigned char *result_buf)
-#endif
+static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCHAR *result_buf) /* {{{ */
 {
-	/* this function is called asynchronously by the Interbase client library. */
-	FBIRD_TSRMLS_FETCH_FROM_CTX(event->thread_ctx);
+	ibase_event *event = arg;
 
 	/**
-	 * The callback function is called when the event is first registered and when the event
-	 * is cancelled. I consider this is a bug. By clearing event->callback first and setting
-	 * it to -1 later, we make sure nothing happens if no event was actually posted.
+	 * This function is called by the client library on a thread of its own, so it must not
+	 * touch PHP: calling into the engine here crashes, or fails with "Maximum call stack size
+	 * reached" since PHP 8.3. Keep the counts and interrupt PHP's VM, which then calls
+	 * _php_ibase_interrupt() on PHP's thread.
+	 *
+	 * The client library also calls this when the event is first registered and when it is
+	 * cancelled (without a buffer); the first call is told apart by the NEW state.
 	 */
-	switch (event->state) {
+	if (event->state == DEAD || result_buf == NULL || buffer_size == 0) {
+		return;
+	}
+
+	memcpy(event->posted_buffer, result_buf, MIN(buffer_size, event->buffer_size));
+	IBASE_ATOMIC_SET(&event->posted, 1);
+	IBASE_ATOMIC_SET(event->vm_interrupt, 1);
+}
+/* }}} */
+
+/* A handler threw: set the exception aside, chained to any earlier one, so the other
+ * handlers run; the interrupt rethrows it. Returns 0 on exit(), which stops everything. */
+static zend_bool _php_ibase_event_set_aside(ibase_event_thrown *thrown) /* {{{ */
+{
+#if PHP_VERSION_ID >= 80000
+	if (zend_is_unwind_exit(EG(exception))) {
+		return 0;
+	}
+#endif
+	if (thrown->ex) {
+		zend_exception_set_previous(EG(exception), thrown->ex);
+	} else {
+		/* PHP finds the catch by this; a later throw in a handler overwrites it */
+		thrown->opline = EG(opline_before_exception);
+	}
+	thrown->ex = EG(exception);
+	EG(exception) = NULL;
+	return 1;
+}
+/* }}} */
+
+/* Handle one posted event on PHP's thread */
+static void _php_ibase_event_dispatch(ibase_event *event, ibase_event_thrown *thrown) /* {{{ */
+{
+	if (event->state == ACTIVE) {
 		unsigned short i;
 		ISC_ULONG occurred_event[15];
 		zval return_value, args[2];
 
-		default: /* == DEAD */
-			break;
-		case ACTIVE:
-			/* copy the updated results into the result buffer */
-			memcpy(event->result_buffer, result_buf, buffer_size);
+		/* copy the updated results into the result buffer */
+		memcpy(event->result_buffer, event->posted_buffer, event->buffer_size);
 
-			ZVAL_RES(&args[1], event->link_res);
-
-			/* find out which event occurred */
-			isc_event_counts(occurred_event, buffer_size, event->event_buffer, event->result_buffer);
-			for (i = 0; i < event->event_count; ++i) {
-				if (occurred_event[i]) {
-					ZVAL_STRING(&args[0], event->events[i]);
-					//efree(event->events[i]);
-					break;
-				}
+		/* find out which events occurred, and call the handler for each of them */
+		isc_event_counts(occurred_event, event->buffer_size, event->event_buffer, event->result_buffer);
+		for (i = 0; i < event->event_count; ++i) {
+			if (!occurred_event[i]) {
+				continue;
 			}
+
+			ZVAL_STRING(&args[0], event->events[i]);
+			ZVAL_RES(&args[1], event->link_res);
 
 			/* call the callback provided by the user */
 			if (SUCCESS != call_user_function(NULL, NULL,
 					&event->callback, &return_value, 2, args)) {
-				_php_ibase_module_error("Error calling callback %s", Z_STRVAL(event->callback));
-				break;
-			}
-
-			if (Z_TYPE(return_value) == IS_FALSE) {
+				zval_ptr_dtor(&args[0]);
+				_php_ibase_module_error("Error calling event callback");
 				event->state = DEAD;
+				return;
+			}
+			zval_ptr_dtor(&args[0]);
+
+			if (EG(exception) && !_php_ibase_event_set_aside(thrown)) {
 				break;
 			}
-		case NEW:
-			/* re-register the event */
-			if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, buffer_size,
-				event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
 
-				_php_ibase_error();
+			if (Z_TYPE(return_value) == IS_FALSE || event->state == DEAD || event->link == NULL) {
+				zval_ptr_dtor(&return_value);
+				event->state = DEAD;
+				return;
 			}
-			event->state = ACTIVE;
+			zval_ptr_dtor(&return_value);
+		}
+	} else if (event->state != NEW) {
+		return;
 	}
-	return 0;
+
+	/* re-register the event */
+	event->state = ACTIVE;
+	if (isc_que_events(IB_STATUS, &event->link->handle, &event->event_id, event->buffer_size,
+		event->event_buffer,_php_ibase_callback, (void *)event)) {
+
+		_php_ibase_error();
+		event->state = DEAD;
+	}
+}
+/* }}} */
+
+/* Runs on PHP's thread when the VM was interrupted: call the handlers of posted events */
+static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
+{
+	ibase_event *event;
+	zend_resource *res;
+	ibase_event_thrown thrown = { NULL, NULL };
+
+	/* An interrupt inside a handler: the round already running picks up its events */
+	if (!IBG(in_event_interrupt)) {
+		IBG(in_event_interrupt) = 1;
+
+		/* An exception may already be on its way, e.g. thrown by a handler of the round
+		 * that just ended. No other interrupt may come, so set it aside like the handlers'
+		 * ones and run the handlers now, as PHP's GC does around destructors. */
+		if (EG(exception)) {
+			_php_ibase_event_set_aside(&thrown);
+		}
+
+		/* A handler may free events or register new ones, so look from the start again
+		 * after each. Stops on exit(), which leaves an exception pending. */
+		while (!EG(exception)) {
+			for (event = IBG(event_list); event; event = event->next) {
+				if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
+					break;
+				}
+			}
+			if (!event) {
+				break;
+			}
+
+			/* keep the event alive while its handler runs */
+			res = event->res;
+			GC_ADDREF(res);
+			_php_ibase_event_dispatch(event, &thrown);
+			zend_list_delete(res);
+		}
+
+		/* rethrow what handlers threw, see _php_ibase_event_set_aside() */
+		if (thrown.ex) {
+			if (EG(exception)) {
+				zend_exception_set_previous(EG(exception), thrown.ex);
+			} else {
+				EG(exception) = thrown.ex;
+				EG(opline_before_exception) = thrown.opline;
+			}
+		}
+		IBG(in_event_interrupt) = 0;
+	}
+
+	if (prev_interrupt_function) {
+		prev_interrupt_function(execute_data);
+	}
 }
 /* }}} */
 
@@ -362,20 +471,28 @@ PHP_FUNCTION(ibase_set_event_handler)
 	_php_ibase_event_block(ib_link, event->event_count, event->events,
 		&buffer_size, &event->event_buffer, &event->result_buffer);
 
+	/* filled by the client library's thread, see _php_ibase_callback() */
+	event->buffer_size = buffer_size;
+	event->posted_buffer = pemalloc(buffer_size, 1);
+	IBASE_ATOMIC_INIT(&event->posted, 0);
+	event->vm_interrupt = &EG(vm_interrupt);
+
 	/* now register the events with the Interbase API */
 	if (isc_que_events(IB_STATUS, &ib_link->handle, &event->event_id, buffer_size,
-		event->event_buffer,(PHP_ISC_CALLBACK)_php_ibase_callback, (void *)event)) {
+		event->event_buffer,_php_ibase_callback, (void *)event)) {
 
 		_php_ibase_error();
+		pefree(event->posted_buffer, 1);
 		efree(event);
 		RETURN_FALSE;
 	}
 
-	event->event_next = ib_link->event_head;
-	ib_link->event_head = event;
-
 	RETVAL_RES(zend_register_resource(event, le_event));
 	Z_TRY_ADDREF_P(return_value);
+
+	event->res = Z_RES_P(return_value);
+	event->next = IBG(event_list);
+	IBG(event_list) = event;
 }
 /* }}} */
 

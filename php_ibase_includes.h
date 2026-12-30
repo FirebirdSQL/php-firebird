@@ -98,6 +98,10 @@ ZEND_BEGIN_MODULE_GLOBALS(ibase)
 	int client_version;
 	int client_major_version;
 	int client_minor_version;
+	/* Event handlers of this request, checked when PHP's VM is interrupted */
+	struct event *event_list;
+	/* set while handlers run, so an interrupt inside a handler doesn't start another round */
+	zend_bool in_event_interrupt;
 ZEND_END_MODULE_GLOBALS(ibase)
 
 ZEND_EXTERN_MODULE_GLOBALS(ibase)
@@ -106,7 +110,6 @@ typedef struct {
 	isc_db_handle handle;
 	struct tr_list *tr_list;
 	unsigned short dialect;
-	struct event *event_head;
 } ibase_db_link;
 
 typedef struct {
@@ -127,6 +130,39 @@ typedef struct {
 	ISC_QUAD bl_qd;
 } ibase_blob;
 
+/* A flag shared between PHP's thread and the client library's event thread */
+#if PHP_VERSION_ID >= 80200
+typedef zend_atomic_bool ibase_atomic_bool;
+# define IBASE_ATOMIC_INIT(p, v) zend_atomic_bool_init(p, v)
+# define IBASE_ATOMIC_SET(p, v) zend_atomic_bool_store(p, v)
+# define IBASE_ATOMIC_GET(p) zend_atomic_bool_load(p)
+# define IBASE_ATOMIC_XCHG(p, v) zend_atomic_bool_exchange(p, v)
+#else
+/* PHP < 8.2 has no zend_atomic: use the compiler's atomics, as zend_atomic.h does */
+typedef volatile zend_bool ibase_atomic_bool;
+# define IBASE_ATOMIC_INIT(p, v) (*(p) = (v))
+# if defined(_MSC_VER)
+#  include <intrin.h>
+#  define IBASE_ATOMIC_SET(p, v) ((void)_InterlockedExchange8((volatile char *)(p), (char)(v)))
+#  define IBASE_ATOMIC_GET(p) ((zend_bool)_InterlockedOr8((volatile char *)(p), 0))
+#  define IBASE_ATOMIC_XCHG(p, v) ((zend_bool)_InterlockedExchange8((volatile char *)(p), (char)(v)))
+# elif defined(__GNUC__) || defined(__clang__)
+#  define IBASE_ATOMIC_SET(p, v) __atomic_store_n((p), (v), __ATOMIC_SEQ_CST)
+#  define IBASE_ATOMIC_GET(p) __atomic_load_n((p), __ATOMIC_SEQ_CST)
+#  define IBASE_ATOMIC_XCHG(p, v) __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
+# else
+#  warning "No atomic operations for this compiler, event handlers may misbehave"
+#  define IBASE_ATOMIC_SET(p, v) (*(p) = (v))
+#  define IBASE_ATOMIC_GET(p) (*(p))
+static zend_always_inline zend_bool IBASE_ATOMIC_XCHG(volatile zend_bool *p, zend_bool v)
+{
+	zend_bool old = *p;
+	*p = v;
+	return old;
+}
+# endif
+#endif
+
 typedef struct event {
 	ibase_db_link *link;
 	zend_resource* link_res;
@@ -136,8 +172,17 @@ typedef struct event {
     unsigned char *event_buffer, *result_buffer;
 	zval callback;
 	void *thread_ctx;
-	struct event *event_next;
+	/* this event's resource and the next one in IBG(event_list) */
+	zend_resource *res;
+	struct event *next;
 	enum event_state { NEW, ACTIVE, DEAD } state;
+	unsigned short buffer_size;
+	/* The client library posts events on a thread of its own, which must not run PHP code.
+	 * It copies the counts to posted_buffer, sets posted and interrupts PHP's VM; the
+	 * callback then runs on PHP's thread (see _php_ibase_interrupt()). */
+	unsigned char *posted_buffer;
+	ibase_atomic_bool posted;
+	ibase_atomic_bool *vm_interrupt;
 } ibase_event;
 
 typedef struct {

@@ -1,5 +1,5 @@
 # docker build -t fb25 - < fb25.dockerfile
-# docker run -d --name fb25 --restart unless-stopped -p 3051:3050 -v /tmp:/tmp fb25
+# docker run -d --name fb25 --restart unless-stopped -p 3051:3050 -p 3060:3060 -v /tmp:/tmp fb25
 
 # Firebird 2.5.9 SuperServer on Debian bullseye (glibc 2.31).
 # 2.5 crashes at random on glibc >= 2.34, see
@@ -26,6 +26,10 @@ RUN rm -f /etc/apt/sources.list.d/* \
 # shared with the host's 3.0/4.0/5.0 servers
 ENV FIREBIRD_LOCK=/var/lib/firebird-lock
 RUN install -d -o firebird -g firebird -m 770 /var/lib/firebird-lock
+
+# Events need a second port; fix it so it can be published
+RUN sed -i 's/^#\?\s*RemoteAuxPort\s*=.*/RemoteAuxPort = 3060/' /opt/firebird/firebird.conf
+EXPOSE 3060
 
 USER firebird
 EXPOSE 3050

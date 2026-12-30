@@ -266,9 +266,11 @@ static void _php_ibase_commit_link(ibase_db_link *link) /* {{{ */
 	}
 	link->tr_list = NULL;
 
-	for (e = link->event_head; e; e = e->event_next) {
-		_php_ibase_free_event(e);
-		e->link = NULL;
+	for (e = IBG(event_list); e; e = e->next) {
+		if (e->link == link) {
+			_php_ibase_free_event(e);
+			e->link = NULL;
+		}
 	}
 }
 
@@ -470,6 +472,8 @@ static PHP_GINIT_FUNCTION(ibase)
 	ibase_globals->num_persistent = ibase_globals->num_links = 0;
 	ibase_globals->sql_code = *ibase_globals->errmsg = 0;
 	ibase_globals->default_link = NULL;
+	ibase_globals->event_list = NULL;
+	ibase_globals->in_event_interrupt = 0;
 	ibase_globals->get_master_interface = _php_ibase_get_fbclient_symbol("fb_get_master_interface");
 	ibase_globals->get_statement_interface = _php_ibase_get_fbclient_symbol("fb_get_statement_interface");
 
@@ -558,6 +562,7 @@ PHP_RSHUTDOWN_FUNCTION(ibase)
 {
 	IBG(num_links) = IBG(num_persistent);
 	IBG(default_link)= NULL;
+	IBG(in_event_interrupt) = 0; /* after a fatal error in an event handler */
 
 	RESET_ERRMSG;
 
@@ -809,7 +814,6 @@ static void _php_ibase_connect(INTERNAL_FUNCTION_PARAMETERS, zend_long persisten
 		ib_link->handle = db_handle;
 		ib_link->dialect = largs[DLECT] ? (unsigned short)largs[DLECT] : SQL_DIALECT_CURRENT;
 		ib_link->tr_list = NULL;
-		ib_link->event_head = NULL;
 
 		++IBG(num_links);
 	} while (0);
