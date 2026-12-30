@@ -9,12 +9,6 @@ include("skipif.inc");
 
 require("interbase.inc");
 
-function wait_events() {
-	for ($t = 0; $t < 30; ++$t) {
-		usleep(10000);
-	}
-}
-
 $db = ibase_connect($test_base);
 $calls = [];
 
@@ -23,7 +17,7 @@ $e1 = ibase_set_event_handler($db, function ($name) use (&$calls, $db) {
 	$calls[] = "$name start";
 	ibase_query($db, "EXECUTE BLOCK AS BEGIN POST_EVENT 'EV_B'; END");
 	ibase_commit($db);
-	wait_events();
+	usleep(300000);
 	$calls[] = "$name end";
 	return true;
 }, 'EV_A');
@@ -32,11 +26,9 @@ $e2 = ibase_set_event_handler($db, function ($name) use (&$calls) {
 	return true;
 }, 'EV_B');
 
-usleep(300000);
 ibase_query($db, "EXECUTE BLOCK AS BEGIN POST_EVENT 'EV_A'; END");
 ibase_commit($db);
-wait_events();
-wait_events();
+sleep_n($calls, 3);
 
 var_dump($calls);
 

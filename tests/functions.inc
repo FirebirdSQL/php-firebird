@@ -151,3 +151,12 @@ function ibase_query_bulk(array $queries, $tr = null) {
 function php_ibase_exception_handler(Throwable $e) {
    echo "Fatal error: Uncaught ".get_class($e).": ", $e->getMessage(), "\n";
 }
+
+/* Sleep in short steps until $calls has $n entries or $timeout seconds pass.
+ * Event handlers still run on their own while this sleeps; it only stops early. */
+function sleep_n(array &$calls, int $n, float $timeout = 10.0): void {
+    $end = microtime(true) + $timeout;
+    while (count($calls) < $n && microtime(true) < $end) {
+        usleep(10000);
+    }
+}

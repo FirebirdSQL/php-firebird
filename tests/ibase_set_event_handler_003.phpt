@@ -16,9 +16,6 @@ function post_events($db, ...$names) {
 	}
 	ibase_query($db, "$sql END");
 	ibase_commit($db);
-	for ($t = 0; $t < 30; ++$t) {
-		usleep(10000);
-	}
 }
 
 $db = ibase_connect($test_base);
@@ -41,10 +38,12 @@ $e3 = ibase_set_event_handler($db, function ($name) use (&$calls) {
 	return true;
 }, 'EV_C');
 
-usleep(300000);
 post_events($db, 'EV_A');
+sleep_n($calls, 1);
 post_events($db, 'EV_A');
+usleep(300000); /* the handler freed itself: nothing may come */
 post_events($db, 'EV_B', 'EV_C');
+sleep_n($calls, 3);
 
 sort($calls);
 var_dump($calls);

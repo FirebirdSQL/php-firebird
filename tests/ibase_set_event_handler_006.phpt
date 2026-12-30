@@ -20,20 +20,18 @@ $e = ibase_set_event_handler($db, function ($name) use (&$calls) {
 	return true;
 }, 'EV_A', 'EV_B', 'EV_C');
 
-usleep(300000);
-
 /* Handlers run when PHP's VM is interrupted: after a call returns or at a loop's jump.
  * While events may arrive, have neither outside the try blocks; the catches only store. */
 $exceptions = [];
 try {
 	ibase_query($db, "EXECUTE BLOCK AS BEGIN POST_EVENT 'EV_A'; POST_EVENT 'EV_B'; POST_EVENT 'EV_C'; END");
 	ibase_commit($db);
-	usleep(300000);
+	sleep_n($calls, 3);
 } catch (Exception $ex) {
 	$exceptions[] = $ex;
 }
 try {
-	usleep(300000);
+	sleep_n($calls, 3);
 } catch (Exception $ex) {
 	$exceptions[] = $ex;
 }

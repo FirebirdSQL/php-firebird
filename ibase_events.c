@@ -41,6 +41,12 @@
 #include "php_interbase.h"
 #include "php_ibase_includes.h"
 
+/* Exceptions set aside during one interrupt, chained, and where the first one was thrown */
+typedef struct {
+	zend_object *ex;
+	const zend_op *opline;
+} ibase_event_thrown;
+
 static int le_event;
 
 static void _php_ibase_event_free(unsigned char *event_buf, unsigned char *result_buf) /* {{{ */
@@ -240,24 +246,27 @@ static void _php_ibase_callback(void *arg, ISC_USHORT buffer_size, const ISC_UCH
 
 /* A handler threw: set the exception aside, chained to any earlier one, so the other
  * handlers run; the interrupt rethrows it. Returns 0 on exit(), which stops everything. */
-static zend_bool _php_ibase_event_set_aside(zend_object **thrown) /* {{{ */
+static zend_bool _php_ibase_event_set_aside(ibase_event_thrown *thrown) /* {{{ */
 {
 #if PHP_VERSION_ID >= 80000
 	if (zend_is_unwind_exit(EG(exception))) {
 		return 0;
 	}
 #endif
-	if (*thrown) {
-		zend_exception_set_previous(EG(exception), *thrown);
+	if (thrown->ex) {
+		zend_exception_set_previous(EG(exception), thrown->ex);
+	} else {
+		/* PHP finds the catch by this; a later throw in a handler overwrites it */
+		thrown->opline = EG(opline_before_exception);
 	}
-	*thrown = EG(exception);
+	thrown->ex = EG(exception);
 	EG(exception) = NULL;
 	return 1;
 }
 /* }}} */
 
 /* Handle one posted event on PHP's thread */
-static void _php_ibase_event_dispatch(ibase_event *event, zend_object **thrown) /* {{{ */
+static void _php_ibase_event_dispatch(ibase_event *event, ibase_event_thrown *thrown) /* {{{ */
 {
 	if (event->state == ACTIVE) {
 		unsigned short i;
@@ -318,14 +327,21 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 {
 	ibase_event *event;
 	zend_resource *res;
-	zend_object *thrown = NULL;
+	ibase_event_thrown thrown = { NULL, NULL };
 
 	/* An interrupt inside a handler: the round already running picks up its events */
 	if (!IBG(in_event_interrupt)) {
 		IBG(in_event_interrupt) = 1;
 
+		/* An exception may already be on its way, e.g. thrown by a handler of the round
+		 * that just ended. No other interrupt may come, so set it aside like the handlers'
+		 * ones and run the handlers now, as PHP's GC does around destructors. */
+		if (EG(exception)) {
+			_php_ibase_event_set_aside(&thrown);
+		}
+
 		/* A handler may free events or register new ones, so look from the start again
-		 * after each. If an exception is pending, leave events posted for the next interrupt. */
+		 * after each. Stops on exit(), which leaves an exception pending. */
 		while (!EG(exception)) {
 			for (event = IBG(event_list); event; event = event->next) {
 				if (IBASE_ATOMIC_XCHG(&event->posted, 0)) {
@@ -344,11 +360,12 @@ static void _php_ibase_interrupt(zend_execute_data *execute_data) /* {{{ */
 		}
 
 		/* rethrow what handlers threw, see _php_ibase_event_set_aside() */
-		if (thrown) {
+		if (thrown.ex) {
 			if (EG(exception)) {
-				zend_exception_set_previous(EG(exception), thrown);
+				zend_exception_set_previous(EG(exception), thrown.ex);
 			} else {
-				EG(exception) = thrown;
+				EG(exception) = thrown.ex;
+				EG(opline_before_exception) = thrown.opline;
 			}
 		}
 		IBG(in_event_interrupt) = 0;

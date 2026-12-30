@@ -20,12 +20,9 @@ $e = ibase_set_event_handler($db, function ($name) use (&$calls) {
 	return true;
 }, 'EV_A', 'EV_B');
 
-usleep(300000);
 ibase_query($db, "EXECUTE PROCEDURE p_ev_002");
 ibase_commit($db);
-for ($t = 0; $t < 30; ++$t) {
-	usleep(10000);
-}
+sleep_n($calls, 2);
 
 sort($calls);
 var_dump($calls);
