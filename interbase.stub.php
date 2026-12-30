@@ -108,6 +108,12 @@ const IBASE_LEGACY_UNIXTIME = UNKNOWN;
  */
 const IBASE_LEGACY_QUERY_RESULT = UNKNOWN;
 
+/**
+ * @var int
+ * @cvalue PHP_IBASE_LEGACY_RESTORE_ARGS
+ */
+const IBASE_LEGACY_RESTORE_ARGS = UNKNOWN;
+
 /*
  * Optional notices, combined via the ibase.warnings ini setting; all off by default.
  * e.g. ini_set('ibase.warnings', IBASE_WARN_ALL)
@@ -551,6 +557,7 @@ function ibase_name_result($result, string $name): bool { die; }
 /**
  * ibase_prepare(string $query)
  * ibase_prepare(resource $link_identifier, string $query)
+ * ibase_prepare(resource $trans_identifier, string $query)
  * ibase_prepare(resource $link_identifier, resource $trans_identifier, string $query)
  *
  * @param resource|string $link_identifier

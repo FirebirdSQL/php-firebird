@@ -936,7 +936,12 @@ PHP_FUNCTION(ibase_drop_db)
 /* {{{ proto resource ibase_trans([int trans_args [, resource link_identifier [, ... ], int trans_args [, resource link_identifier [, ... ]] [, ...]]])
    Start a transaction over one or several databases */
 
-#define TPB_MAX_SIZE (8*sizeof(char))
+/* The longest buffer _php_ibase_populate_trans() builds, one term per group of items */
+#define TPB_MAX_SIZE (1 /* isc_tpb_version3 */ \
+	+ 1 /* isc_tpb_read or isc_tpb_write */ \
+	+ 2 /* isc_tpb_read_committed, isc_tpb_rec_version or isc_tpb_no_rec_version */ \
+	+ 1 /* isc_tpb_wait or isc_tpb_nowait */ \
+	+ 2 + sizeof(ISC_SHORT) /* isc_tpb_lock_timeout, its length, the timeout */)
 
 void _php_ibase_populate_trans(zend_long trans_argl, zend_long trans_timeout, char *last_tpb, unsigned short *len) /* {{{ */
 {
@@ -1274,7 +1279,7 @@ PHP_FUNCTION(ibase_rollback_ret)
 PHP_FUNCTION(ibase_gen_id)
 {
 	zval *link = NULL;
-	char query[128], *generator;
+	char query[512], *generator;
 	size_t gen_len;
 	zend_long inc = 1;
 	ibase_db_link *ib_link;
@@ -1289,14 +1294,12 @@ PHP_FUNCTION(ibase_gen_id)
 		RETURN_FALSE;
 	}
 
-	if (gen_len > 31) {
+	if (snprintf(query, sizeof(query), "SELECT GEN_ID(%s," ZEND_LONG_FMT ") FROM RDB$DATABASE", generator, inc) >= (int)sizeof(query)) {
 		php_error_docref(NULL, E_WARNING, "Invalid generator name");
 		RETURN_FALSE;
 	}
 
 	PHP_IBASE_LINK_TRANS(link, ib_link, trans);
-
-	snprintf(query, sizeof(query), "SELECT GEN_ID(%s,%ld) FROM rdb$database", generator, inc);
 
 	/* allocate a minimal descriptor area */
 	out_sqlda.sqln = out_sqlda.sqld = 1;
@@ -1318,11 +1321,7 @@ PHP_FUNCTION(ibase_gen_id)
 	/* don't return the generator value as a string unless it doesn't fit in a long */
 #if SIZEOF_ZEND_LONG < 8
 	if (result < ZEND_LONG_MIN || result > ZEND_LONG_MAX) {
-		char *res;
-		int l;
-
-		l = spprintf(&res, 0, "%" LL_MASK "d", result);
-		RETURN_STRINGL(res, l);
+		RETURN_STR(zend_strpprintf(0, "%" LL_MASK "d", result));
 	}
 #endif
 	RETURN_LONG((zend_long)result);
